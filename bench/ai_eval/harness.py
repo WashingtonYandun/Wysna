@@ -161,6 +161,11 @@ class EvaluationHarness:
         (name, content), = files.items()
         if name in task.fixtures:
             return files
+        try:
+            # A rename must never hide an unsafe path: leave it intact so confinement rejects it.
+            self._resolve_confined_path(tempfile.gettempdir(), name)
+        except ValueError:
+            return files
         return {task.entrypoint: content}
 
     def extract_code_blocks(self, text: str) -> Dict[str, str]:

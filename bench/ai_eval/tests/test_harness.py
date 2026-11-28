@@ -413,6 +413,17 @@ def test_normalize_entrypoint_keeps_fixture_modules_and_multi_file_output():
     already_main = {"main.wysna": "x"}
     assert harness.normalize_entrypoint(dict(already_main), task) == already_main
     assert harness.normalize_entrypoint({"tool.wysna": "x"}, task) == {"main.wysna": "x"}
+    for unsafe in ("../escaped.wysna", "/etc/passwd.wysna", "C:/escaped.wysna", "..\\escaped.wysna"):
+        assert harness.normalize_entrypoint({unsafe: "x"}, task) == {unsafe: "x"}, unsafe
+
+
+def test_single_unsafe_path_is_rejected_not_renamed_to_entrypoint(tmp_path):
+    harness = EvaluationHarness(repo_root=REPO_ROOT, max_repair_cycles=0)
+    response = "### ../escaped.wysna\n```wysna\n" + HELLO_BODY + "```"
+    res = harness.evaluate_task(_hello_task("TEST-UNSAFE"), MockProvider({"TEST-UNSAFE": [response]}))
+    assert res.status == "fail"
+    assert res.final_error_category == "unsafe_path"
+    assert not (tmp_path.parent / "escaped.wysna").exists()
 
 
 def test_attribute_prompt_tokens_sums_exactly_and_is_proportional():
