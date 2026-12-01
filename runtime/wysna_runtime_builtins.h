@@ -378,6 +378,7 @@ WYSNA_RT_FN WVal wysna_builtin_bytes(WVal s) {
     b->len = (int32_t)slen;
     b->cap = slen > 4 ? (int32_t)slen : 4;
     b->scalar_only = true;
+    b->flags = 0;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (size_t i = 0; i < slen; i++) {
@@ -495,6 +496,7 @@ WYSNA_RT_FN WVal wysna_builtin_enumerate(WVal list_val) {
     b->len = src->len;
     b->cap = src->len > 4 ? src->len : 4;
     b->scalar_only = false;
+    b->flags = 0;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (int32_t i = 0; i < src->len; i++) {
@@ -514,6 +516,7 @@ WYSNA_RT_FN WVal wysna_builtin_dict_items(WVal dict_val) {
     b->len = d->len;
     b->cap = d->len > 4 ? d->len : 4;
     b->scalar_only = false;
+    b->flags = 0;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (int32_t i = 0; i < d->len; i++) {
@@ -764,6 +767,7 @@ WYSNA_RT_FN WVal wysna_builtin_args(void) {
     b->len = (int32_t)wysna_g_argc;
     b->cap = wysna_g_argc > 4 ? (int32_t)wysna_g_argc : 4;
     b->scalar_only = false;
+    b->flags = 0;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (int i = 0; i < wysna_g_argc; i++) {

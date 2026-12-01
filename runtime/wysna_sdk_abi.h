@@ -45,6 +45,7 @@ typedef struct {
     int32_t len;
     int32_t cap;
     uint8_t scalar_only;
+    uint8_t flags;
     WVal* data;
 } WListBuf;
 
@@ -80,7 +81,9 @@ typedef struct WWeakControl WWeakControl;
 typedef struct WClassVTable WClassVTable;
 
 #define WYSNA_ENUM_SLAB_CAP 4096
+#define WYSNA_LIST_SLAB_CAP 2048
 #define W_STRUCT_FLAG_POOLED 1u
+#define W_LIST_FLAG_POOLED 1u
 
 typedef struct {
     int32_t refcount;
@@ -150,6 +153,12 @@ typedef struct WEnumSlab {
     int32_t cap;
 } WEnumSlab;
 
+typedef struct WListSlab {
+    struct WListSlab* next;
+    int32_t used;
+    int32_t cap;
+} WListSlab;
+
 typedef struct WysnaRuntimeContext {
     WStringLiteral* string_literals;
     int64_t alloc_count;
@@ -166,6 +175,7 @@ typedef struct WysnaRuntimeContext {
     int64_t cow_allocated_bytes;
     int64_t steps_executed;
     int64_t max_steps;
+    int64_t step_quota_gate;
     int64_t heap_bytes_allocated;
     int64_t max_heap_bytes;
     int64_t active_workers;
@@ -191,6 +201,8 @@ typedef struct WysnaRuntimeContext {
     WEnumBuf* enum_freelist;
     WStructSlab* struct_slabs;
     WStructBuf* struct_freelist;
+    WListSlab* list_slabs;
+    WListBuf* list_freelist;
 } WysnaRuntimeContext;
 
 #if defined(__wasi__) && !defined(__wasm_threads__)
@@ -372,8 +384,17 @@ typedef struct {
 } WysnaProcessCancellation;
 #endif
 
+#if defined(__SANITIZE_ADDRESS__)
+#define WYSNA_HAS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define WYSNA_HAS_ASAN 1
+#endif
+#endif
+
 /* Exported runtime & host symbols provided by libwysna_runtime_*.a */
 extern int64_t wysna_collect_cycles(void);
+extern void wysna_step_tick_slow(void);
 extern void wysna_runtime_vdiagnostic(bool located, const char* code, const char* format, va_list args);
 extern WYSNA_NORETURN void wysna_runtime_fail(const char* code, const char* format, ...);
 extern WYSNA_NORETURN void wysna_runtime_fail_unlocated(const char* code, const char* format, ...);
@@ -391,7 +412,6 @@ extern WVal wysna_int_box(int64_t x);
 extern WVal wysna_pointer(void* pointer);
 extern int64_t wysna_as_int_boxed(WVal v);
 extern uint8_t wysna_as_u8(WVal value);
-extern void wysna_set_vtable(WVal obj, const WClassVTable* table);
 extern bool wysna_value_is_error_type(WVal value, const char* kind, const char* name);
 extern WVal wysna_virtual_call(WVal receiver, int32_t slot, int32_t argc, const WVal* argv);
 extern int32_t wysna_ffi_int32(WVal value);
@@ -408,7 +428,7 @@ extern WVal wysna_err(WVal inner);
 extern bool wysna_builtin_name(const char* name, const char* base);
 extern WVal wysna_enum_literal(WEnumBuf* literal, const char* enum_name, const char* variant);
 extern WVal wysna_enum(const char* enum_name, const char* variant);
-extern WVal wysna_enum_payload(const char* enum_name, const char* variant, WVal payload);
+extern WVal wysna_enum_payload_slow(const char* enum_name, const char* variant, WVal payload);
 extern WVal wysna_make_box(uint64_t hi, WVal inner);
 extern WVal wysna_wrap_result(WVal v, const char* err_type);
 extern WVal wysna_discard_result_value(WVal value);
@@ -447,7 +467,7 @@ extern WVal wysna_make_dict(int32_t count, const WVal* keys, const WVal* vals);
 extern WVal wysna_make_struct(const char* name, int32_t count, const char** keys, const WVal* vals);
 extern WVal wysna_make_object(const char* name, int32_t count, const char** keys, const WVal* vals);
 extern WVal wysna_make_struct_static(const char* name, int32_t count, const char* const* keys, const WVal* vals);
-extern WVal wysna_make_object_static(const char* name, int32_t count, const char* const* keys, const WVal* vals);
+extern WVal wysna_make_object_static_slow(const char* name, int32_t count, const char* const* keys, const WVal* vals);
 extern WVal wysna_empty_weak(void);
 extern WVal wysna_builtin_weak(WVal object);
 extern WVal wysna_builtin_weak_owned(WVal object);
@@ -692,13 +712,8 @@ static inline void wysna_runtime_pop_frame(void) {
 }
 
 static inline void wysna_step_tick(void) {
-    if (!wysna_runtime_context.quotas_initialized) wysna_init_quotas();
-    if (wysna_runtime_context.max_steps > 0) {
-        int64_t steps = wysna_atomic_add_i64(&wysna_runtime_context.steps_executed, 1);
-        if (steps > wysna_runtime_context.max_steps) {
-            wysna_runtime_fail("W4004", "Execution step quota exceeded (limit: %" PRId64 " steps)",
-                               wysna_runtime_context.max_steps);
-        }
+    if (W_UNLIKELY(wysna_runtime_context.step_quota_gate >= 0)) {
+        wysna_step_tick_slow();
     }
 }
 
@@ -1096,6 +1111,70 @@ static inline void wysna_release(WVal v) {
     wysna_release_heap(v);
 }
 
+static inline void wysna_set_vtable(WVal obj, const WClassVTable* table) {
+    WStructBuf* st = wysna_as_struct(obj);
+    if (st) st->vtable = table;
+}
+
+static inline size_t wysna_sdk_struct_vals_offset(void) {
+    return ((sizeof(WStructBuf) + sizeof(WVal) - 1) / sizeof(WVal)) * sizeof(WVal);
+}
+
+static inline WVal wysna_make_object_static(const char* name, int32_t count, const char* const* keys, const WVal* vals) {
+#if !defined(WYSNA_HAS_ASAN)
+    if (count <= 4 && W_LIKELY(wysna_runtime_context.quotas_initialized &&
+                               !wysna_runtime_context.multi_threaded &&
+                               wysna_runtime_context.mem_telemetry_disabled &&
+                               wysna_runtime_context.max_heap_bytes == 0 &&
+                               wysna_runtime_context.struct_freelist != NULL)) {
+        WStructBuf* st = wysna_runtime_context.struct_freelist;
+        wysna_runtime_context.struct_freelist = (WStructBuf*)(uintptr_t)st->keys;
+        size_t vals_offset = wysna_sdk_struct_vals_offset();
+        st->refcount = 1;
+        st->control = NULL;
+        st->vtable = NULL;
+        st->name = name;
+        st->len = count;
+        st->flags = W_STRUCT_FLAG_POOLED;
+        st->keys = (const char**)keys;
+        st->vals = (WVal*)((char*)st + vals_offset);
+        for (int32_t i = 0; i < count; i++) {
+            st->vals[i] = wysna_is_immediate(vals[i]) ? vals[i] : wysna_clone(vals[i]);
+        }
+        wysna_runtime_context.alloc_count++;
+        wysna_runtime_context.live_objects++;
+        return wysna_make_hi_ptr(WVAL_HI_OBJECT, st);
+    }
+#endif
+    return wysna_make_object_static_slow(name, count, keys, vals);
+}
+
+static inline WVal wysna_enum_payload(const char* enum_name, const char* variant, WVal payload) {
+#if !defined(WYSNA_HAS_ASAN)
+    if (W_LIKELY(wysna_runtime_context.quotas_initialized &&
+                 !wysna_runtime_context.multi_threaded &&
+                 wysna_runtime_context.mem_telemetry_disabled &&
+                 wysna_runtime_context.max_heap_bytes == 0 &&
+                 wysna_runtime_context.enum_freelist != NULL &&
+                 !(enum_name && enum_name[0] == 'R'))) {
+        WEnumBuf* en = wysna_runtime_context.enum_freelist;
+        wysna_runtime_context.enum_freelist = (WEnumBuf*)(uintptr_t)en->enum_name;
+        en->refcount = 1;
+        en->has_payload = true;
+        en->pooled = 1;
+        en->enum_name = (enum_name && (strcmp(enum_name, "Option") == 0 ||
+                         (enum_name[0] == 'O' && wysna_builtin_name(enum_name, "Option"))))
+                        ? "Option" : enum_name;
+        en->variant = variant;
+        en->payload = payload;
+        wysna_runtime_context.alloc_count++;
+        wysna_runtime_context.live_objects++;
+        return wysna_make_hi_ptr(WVAL_HI_ENUM, en);
+    }
+#endif
+    return wysna_enum_payload_slow(enum_name, variant, payload);
+}
+
 static inline int64_t wysna_bytes_byte_len(WVal s) {
     if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
         wysna_runtime_fail_unlocated("W4003", "byte_len() expects str");
@@ -1155,13 +1234,19 @@ static inline WVal wysna_assign(WVal* dst, WVal owned_src) {
 static inline bool wysna_is_none(WVal value) {
     if (value.bits == WVAL_NONE_BITS) return true;
     WEnumBuf* en = wysna_as_enum(value);
-    return en && strcmp(en->enum_name, "Option") == 0 && strcmp(en->variant, "None") == 0;
+    return en && en->variant && en->variant[0] == 'N' && strcmp(en->variant, "None") == 0 &&
+           en->enum_name && en->enum_name[0] == 'O' && strcmp(en->enum_name, "Option") == 0;
 }
 
 static inline WVal wysna_peek_optional(WVal value) {
     WEnumBuf* en = wysna_as_enum(value);
-    if (en && strcmp(en->enum_name, "Option") == 0 &&
-        strcmp(en->variant, "Some") == 0 && en->has_payload) return en->payload;
+    if (W_LIKELY(en && en->has_payload && en->variant && en->variant[0] == 'S' &&
+                 en->variant[1] == 'o' && en->variant[2] == 'm' && en->variant[3] == 'e' &&
+                 en->variant[4] == '\0' && en->enum_name && en->enum_name[0] == 'O' &&
+                 en->enum_name[1] == 'p' && en->enum_name[2] == 't' && en->enum_name[3] == 'i' &&
+                 en->enum_name[4] == 'o' && en->enum_name[5] == 'n' && en->enum_name[6] == '\0')) {
+        return en->payload;
+    }
     return value;
 }
 
@@ -1195,9 +1280,11 @@ static inline bool wysna_eq(WVal a, WVal b) {
 
 static inline WVal wysna_unwrap_optional(WVal value) {
     WEnumBuf* en = wysna_as_enum(value);
-    if (en && en->enum_name && en->variant &&
-        strcmp(en->enum_name, "Option") == 0 &&
-        strcmp(en->variant, "Some") == 0 && en->has_payload) {
+    if (W_LIKELY(en && en->has_payload && en->variant && en->variant[0] == 'S' &&
+                 en->variant[1] == 'o' && en->variant[2] == 'm' && en->variant[3] == 'e' &&
+                 en->variant[4] == '\0' && en->enum_name && en->enum_name[0] == 'O' &&
+                 en->enum_name[1] == 'p' && en->enum_name[2] == 't' && en->enum_name[3] == 'i' &&
+                 en->enum_name[4] == 'o' && en->enum_name[5] == 'n' && en->enum_name[6] == '\0')) {
         return wysna_clone(en->payload);
     }
     return wysna_clone(value);
@@ -1294,6 +1381,39 @@ static inline void wysna_list_set_at(WVal* list_val, int64_t idx, WVal owned_val
         return;
     }
     wysna_list_set_slow_at(list_val, idx, owned_val, file, line, col);
+}
+
+static inline void wysna_list_set_float_at(WVal* list_val, int64_t idx, double value,
+                                           const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(*list_val);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1 &&
+                 (uint64_t)idx < (uint64_t)b->len)) {
+        b->data[(int32_t)idx] = wysna_float(value);
+        return;
+    }
+    wysna_list_set_slow_at(list_val, idx, wysna_float(value), file, line, col);
+}
+
+static inline void wysna_list_set_int_at(WVal* list_val, int64_t idx, int64_t value,
+                                         const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(*list_val);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1 &&
+                 (uint64_t)idx < (uint64_t)b->len && wysna_int_fits_48(value))) {
+        b->data[(int32_t)idx] = wysna_int_inline(value);
+        return;
+    }
+    wysna_list_set_slow_at(list_val, idx, wysna_int(value), file, line, col);
+}
+
+static inline void wysna_list_set_bool_at(WVal* list_val, int64_t idx, bool value,
+                                          const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(*list_val);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1 &&
+                 (uint64_t)idx < (uint64_t)b->len)) {
+        b->data[(int32_t)idx] = wysna_bool(value);
+        return;
+    }
+    wysna_list_set_slow_at(list_val, idx, wysna_bool(value), file, line, col);
 }
 
 static inline bool wysna_dict_contains_i64(WVal dict_val, int64_t key) {
@@ -1468,9 +1588,7 @@ static inline void wysna_obj_field_set_float_at(WVal object, int32_t index, doub
     WStructBuf* st = wysna_as_struct(object);
     if (W_UNLIKELY(!st || index < 0 || index >= st->len))
         wysna_runtime_fail("W4003", "Invalid physical field destination");
-    WVal old = st->vals[index];
     st->vals[index] = wysna_float(value);
-    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
 }
 
 static inline void wysna_obj_field_set_int_at(WVal object, int32_t index, int64_t value) {
@@ -1486,9 +1604,7 @@ static inline void wysna_obj_field_set_bool_at(WVal object, int32_t index, bool 
     WStructBuf* st = wysna_as_struct(object);
     if (W_UNLIKELY(!st || index < 0 || index >= st->len))
         wysna_runtime_fail("W4003", "Invalid physical field destination");
-    WVal old = st->vals[index];
     st->vals[index] = wysna_bool(value);
-    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
 }
 
 static inline int32_t wysna_list_iteration_length_at(WVal value, const char* file, int32_t line, int32_t col) {
@@ -1513,7 +1629,7 @@ static inline WVal wysna_list_iteration_get_owned_at(WVal value, int32_t index, 
 
 static inline int64_t wysna_list_get_int_at(WVal obj, int64_t idx, const char* file, int32_t line, int32_t col) {
     WListBuf* b = wysna_as_list(obj);
-    if (W_UNLIKELY(!b || idx < 0 || idx >= b->len)) {
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
         wysna_runtime_set_position(file, line, col);
         wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
     }
@@ -1522,20 +1638,29 @@ static inline int64_t wysna_list_get_int_at(WVal obj, int64_t idx, const char* f
 
 static inline double wysna_list_get_float_at(WVal obj, int64_t idx, const char* file, int32_t line, int32_t col) {
     WListBuf* b = wysna_as_list(obj);
-    if (W_UNLIKELY(!b || idx < 0 || idx >= b->len)) {
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
         wysna_runtime_set_position(file, line, col);
         wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
     }
-    return wysna_as_float(wysna_list_load(b, (int32_t)idx));
+    return wysna_as_float(b->data[(int32_t)idx]);
 }
 
 static inline bool wysna_list_get_bool_at(WVal obj, int64_t idx, const char* file, int32_t line, int32_t col) {
     WListBuf* b = wysna_as_list(obj);
-    if (W_UNLIKELY(!b || idx < 0 || idx >= b->len)) {
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
         wysna_runtime_set_position(file, line, col);
         wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
     }
     return wysna_as_bool(wysna_list_load(b, (int32_t)idx));
+}
+
+static inline WVal wysna_list_get_owned_at(WVal obj, int64_t idx, const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(obj);
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
+        wysna_runtime_set_position(file, line, col);
+        wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
+    }
+    return wysna_clone(wysna_list_load(b, (int32_t)idx));
 }
 
 static inline int64_t wysna_list_iteration_get_int_at(WVal value, int32_t index, const char* file, int32_t line, int32_t col) {

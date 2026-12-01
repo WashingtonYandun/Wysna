@@ -369,6 +369,7 @@ static inline WVal wysna_json_read_array(WysnaJsonCtx* ctx) {
     list->len = 0;
     list->cap = 8;
     list->scalar_only = 0;
+    list->flags = 0;
     list->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * (size_t)list->cap);
     wysna_mem_on_alloc();
     WVal list_val = wysna_make_hi_ptr(WVAL_HI_LIST, list);

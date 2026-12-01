@@ -570,6 +570,10 @@ WYSNA_RT_FN WVal wysna_enum_payload(const char* enum_name, const char* variant, 
     return wysna_make_hi_ptr(WVAL_HI_ENUM, en);
 }
 
+WYSNA_RT_FN WVal wysna_enum_payload_slow(const char* enum_name, const char* variant, WVal payload) {
+    return wysna_enum_payload(enum_name, variant, payload);
+}
+
 WYSNA_RT_FN WVal wysna_make_box(uint64_t hi, WVal inner) {
     WBoxBuf* b = wysna_alloc_box_buf();
     b->refcount = 1;

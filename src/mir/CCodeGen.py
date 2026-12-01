@@ -69,7 +69,9 @@ class CCodeGen:
         for name, external in module.externs.items():
             from codegen.ForeignAbi import foreign_wrapper
             prototype, wrapper = foreign_wrapper(name, external['native'], external['signature'])
-            lines.extend([prototype, f'static WVal {name}(' + (', '.join('WVal v_' + str(i) for i in range(len(external['params']))) or 'void') + ');'])
+            if not external['native'].startswith('wysna_host_math_'):
+                lines.append(prototype)
+            lines.append(f'static WVal {name}(' + (', '.join('WVal v_' + str(i) for i in range(len(external['params']))) or 'void') + ');')
             wrappers.append(wrapper)
         adapters = {}
         for function in module.functions:
@@ -341,6 +343,25 @@ class CCodeGen:
         return None
 
     @staticmethod
+    def _math_runtime_helper(function):
+        math_unary = (
+            'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+            'floor', 'ceil', 'round', 'trunc', 'log', 'log2', 'log10', 'exp',
+        )
+        for name in math_unary:
+            if stdlib_declaration(function, 'math', name, 1):
+                return ('wysna_host_math_' + name, 1, False)
+        if stdlib_declaration(function, 'math', 'abs', 1):
+            return ('wysna_host_math_fabs', 1, False)
+        for name in ('pow', 'atan2', 'hypot', 'fmod'):
+            if stdlib_declaration(function, 'math', name, 2):
+                return ('wysna_host_math_' + name, 2, False)
+        for name in ('is_nan', 'is_inf', 'is_finite'):
+            if stdlib_declaration(function, 'math', name, 1):
+                return ('wysna_host_math_' + name, 1, True)
+        return None
+
+    @staticmethod
     def _display_fn_name(name):
         raw = name[9:] if name.startswith('wysna_fn_') else name
         if raw.startswith('__wysna_module_'):
@@ -565,13 +586,25 @@ class CCodeGen:
                     continue
                 if self.slots[tmp].parameter or definitions.get(tmp, 0) != 1 or tmp in terminator_vals:
                     continue
-                if tmp in borrowed_items or src in borrowed_items:
+                if tmp in borrowed_items:
                     continue
-                tmp_entry = self.interner.get_entry(self.slots[tmp].type_id)
-                src_entry = self.interner.get_entry(self.slots[src].type_id)
-                if tmp_entry is None or src_entry is None or tmp_entry.tag != 'class' or src_entry.tag != 'class':
+                tmp_slot = self.slots[tmp]
+                src_slot = self.slots[src]
+                if tmp_slot.storage != 'value' or src_slot.storage != 'value':
                     continue
-                store_idx = -1
+                root = src
+                seen_chain = set()
+                while root in elided_receiver_src and root not in seen_chain:
+                    seen_chain.add(root)
+                    root = elided_receiver_src[root]
+                tmp_entry = self.interner.get_entry(tmp_slot.type_id)
+                root_entry = self.interner.get_entry(self.slots[root].type_id)
+                is_class_pair = (
+                    tmp_entry is not None and root_entry is not None
+                    and tmp_entry.tag == 'class' and root_entry.tag == 'class'
+                )
+                last_use_idx = -1
+                first_release_idx = -1
                 safe = True
                 for kb_i, kb in enumerate(blocks):
                     for ko_i, kop in enumerate(kb.operations):
@@ -583,43 +616,57 @@ class CCodeGen:
                         in_args = tmp in kop.args
                         if not is_root and not in_args and not in_proj:
                             continue
-                        if kb_i != bi or in_proj:
+                        if kb_i != bi or ko_i <= oi or in_proj:
                             safe = False
                             break
-                        if (kop.opcode == 'store_place' and is_root and not in_args
-                                and ko_i > oi and store_idx < 0
+                        if kop.opcode == 'release' and kop.args == (tmp,) and not is_root:
+                            if first_release_idx < 0 or ko_i < first_release_idx:
+                                first_release_idx = ko_i
+                            continue
+                        allowed_use = False
+                        if (kop.opcode == 'store_place' and is_root and not in_args and is_class_pair
+                                and root not in borrowed_items
                                 and len(place.projections) == 1
                                 and place.projections[0].kind == 'field'):
                             proj_owner = self.interner.get_entry(place.projections[0].owner_type)
                             if proj_owner is not None and proj_owner.tag == 'class':
-                                store_idx = ko_i
-                                continue
-                        if kop.opcode == 'release' and kop.args == (tmp,) and not is_root:
-                            if store_idx >= 0 and ko_i > store_idx:
-                                continue
-                        safe = False
-                        break
+                                allowed_use = True
+                        elif not is_root and not any(kop.args[m] == tmp for m in kop.moves):
+                            kcode = kop.opcode
+                            if kcode in ('load_field', 'tuple_get', 'test'):
+                                allowed_use = True
+                            elif kcode == 'runtime' and kop.data.get('name') in _READONLY_RUNTIME_FOR_BORROW:
+                                allowed_use = True
+                            elif kcode == 'call' and kop.data.get('name') in sync_fns:
+                                allowed_use = True
+                        if not allowed_use:
+                            safe = False
+                            break
+                        if ko_i > last_use_idx:
+                            last_use_idx = ko_i
                     if not safe:
                         break
-                if not safe or store_idx < 0:
+                if not safe or last_use_idx < 0 or (first_release_idx >= 0 and first_release_idx <= last_use_idx):
                     continue
-                for ko_i in range(oi + 1, store_idx + 1):
+                is_root_class = root_entry is not None and root_entry.tag == 'class'
+                for ko_i in range(oi + 1, last_use_idx + 1):
                     kop = ops[ko_i]
-                    if kop.result == src:
+                    if kop.result == root:
                         safe = False
                         break
-                    if kop.opcode == 'release' and src in kop.args:
+                    if kop.opcode == 'release' and root in kop.args:
                         safe = False
                         break
                     kplace = kop.data.get('place')
-                    if kop.opcode in ('store_place', 'mutate') and kplace is not None and kplace.root == src and not kplace.projections:
-                        safe = False
-                        break
-                    if any(kop.args[m] == src for m in kop.moves):
+                    if kop.opcode in ('store_place', 'mutate') and kplace is not None and kplace.root == root:
+                        if not is_root_class or not kplace.projections:
+                            safe = False
+                            break
+                    if any(kop.args[m] == root for m in kop.moves):
                         safe = False
                         break
                 if safe:
-                    elided_receiver_src[tmp] = src
+                    elided_receiver_src[tmp] = root
                     elided_clone_ops.add((bi, oi))
 
         unit_read = set()
@@ -745,6 +792,23 @@ class CCodeGen:
                 expr = f'wysna_bytes_from_valid_utf8({p_names[0]})'
             if self.ctype(function.return_type) == 'WVal' and bytes_helper in ('byte_len', 'byte_at', '_utf8_error_offset'):
                 expr = f'wysna_int({expr})'
+            lines.append(f'    return {expr};')
+            lines.extend(['}', ''])
+            self._sync_info = None
+            return lines
+        math_helper = self._math_runtime_helper(function)
+        if math_helper is not None:
+            native_name, arity, is_bool = math_helper
+            p_names = [self.name(index) for index in function.params]
+            flt_arg = lambda idx: p_names[idx] if self.slots[function.params[idx]].storage != 'value' else f'wysna_as_float({p_names[idx]})'
+            call_args = [flt_arg(0)] if arity == 1 else [flt_arg(0), flt_arg(1)]
+            expr = f'{native_name}(' + ', '.join(call_args) + ')'
+            if is_bool:
+                expr = f'({expr} != 0)'
+                if self.ctype(function.return_type) == 'WVal':
+                    expr = f'wysna_bool({expr})'
+            elif self.ctype(function.return_type) == 'WVal':
+                expr = f'wysna_float({expr})'
             lines.append(f'    return {expr};')
             lines.extend(['}', ''])
             self._sync_info = None
@@ -1003,7 +1067,12 @@ class CCodeGen:
 
     def operation(self, operation):
         kind, data = operation.opcode, operation.data
-        args = [self.value(index, move=position in operation.moves) for position, index in enumerate(operation.args)]
+        eff_args = operation.args
+        if self._sync_info is not None and kind not in ('clone', 'release'):
+            elided = self._sync_info['elided_receiver_src']
+            if any(a in elided for a in operation.args):
+                eff_args = tuple(elided.get(a, a) for a in operation.args)
+        args = [self.value(index, move=position in operation.moves) for position, index in enumerate(eff_args)]
         result = operation.result
         source = operation.source
         if kind == 'const':
@@ -1043,20 +1112,20 @@ class CCodeGen:
         if kind in ('clone', 'narrow'):
             if kind == 'clone' and self._sync_info is not None and result in self._sync_info['elided_receiver_src']:
                 return []
-            if kind == 'clone' and self._sync_info is not None and self.slots[result].type_id == TYPE_UNIT and self.slots[operation.args[0]].type_id == TYPE_UNIT:
+            if kind == 'clone' and self._sync_info is not None and self.slots[result].type_id == TYPE_UNIT and self.slots[eff_args[0]].type_id == TYPE_UNIT:
                 return []
-            if self.slots[result].storage != 'value' and self.slots[operation.args[0]].storage != 'value':
-                return [self.write(result, self.name(operation.args[0]), boxed=False)]
+            if self.slots[result].storage != 'value' and self.slots[eff_args[0]].storage != 'value':
+                return [self.write(result, self.name(eff_args[0]), boxed=False)]
             value = args[0] if self.slots[result].storage != 'value' else f'wysna_clone({args[0]})'
             return [self.write(result, value)]
         if kind == 'store':
-            if self._sync_info is not None and self.slots[result].type_id == TYPE_UNIT and self.slots[operation.args[0]].type_id == TYPE_UNIT:
+            if self._sync_info is not None and self.slots[result].type_id == TYPE_UNIT and self.slots[eff_args[0]].type_id == TYPE_UNIT:
                 return []
-            if self.slots[result].storage != 'value' and self.slots[operation.args[0]].storage != 'value':
-                return [self.write(result, self.name(operation.args[0]), boxed=False)]
+            if self.slots[result].storage != 'value' and self.slots[eff_args[0]].storage != 'value':
+                return [self.write(result, self.name(eff_args[0]), boxed=False)]
             if data.get('scalar'):
-                return [self.write(result, self.scalar(operation.args[0]), boxed=False)]
-            moved_box = 0 in operation.moves and self.slots[operation.args[0]].storage == 'value'
+                return [self.write(result, self.scalar(eff_args[0]), boxed=False)]
+            moved_box = 0 in operation.moves and self.slots[eff_args[0]].storage == 'value'
             return [self.write(result, args[0], consume=moved_box)]
         if kind == 'release':
             arg_id = operation.args[0]
@@ -1070,90 +1139,96 @@ class CCodeGen:
         if kind in ('runtime', 'call'):
             name = data['name']
             if kind == 'call':
-                arguments, returned, boxed = self.abi_call(name, args, arg_ids=operation.args)
+                arguments, returned, boxed = self.abi_call(name, args, arg_ids=eff_args)
                 return [self.write(result, name + '(' + ', '.join(arguments) + ')', boxed=boxed, consume=boxed)]
             if kind == 'runtime':
-                if name in ('wysna_add', 'wysna_sub', 'wysna_mul') and len(operation.args) == 2:
-                    t0 = self.slots[operation.args[0]].type_id
-                    t1 = self.slots[operation.args[1]].type_id
-                    left = self.scalar(operation.args[0])
-                    right = self.scalar(operation.args[1])
+                if name in ('wysna_add', 'wysna_sub', 'wysna_mul') and len(eff_args) == 2:
+                    t0 = self.slots[eff_args[0]].type_id
+                    t1 = self.slots[eff_args[1]].type_id
+                    left = self.scalar(eff_args[0])
+                    right = self.scalar(eff_args[1])
                     op = {'wysna_add': ' + ', 'wysna_sub': ' - ', 'wysna_mul': ' * '}[name]
                     if t0 == TYPE_INT and t1 == TYPE_INT:
                         return [self.write(result, f'(int64_t)((uint64_t){left}{op}(uint64_t){right})', boxed=False)]
                     if t0 == TYPE_FLOAT and t1 == TYPE_FLOAT:
                         return [self.write(result, f'{left}{op}{right}', boxed=False)]
-                elif name in ('wysna_div_at', 'wysna_mod_at') and len(operation.args) == 2:
-                    t0 = self.slots[operation.args[0]].type_id
-                    t1 = self.slots[operation.args[1]].type_id
+                elif name in ('wysna_div_at', 'wysna_mod_at') and len(eff_args) == 2:
+                    t0 = self.slots[eff_args[0]].type_id
+                    t1 = self.slots[eff_args[1]].type_id
                     if t0 == TYPE_INT and t1 == TYPE_INT:
-                        left = self.scalar(operation.args[0])
-                        right = self.scalar(operation.args[1])
+                        left = self.scalar(eff_args[0])
+                        right = self.scalar(eff_args[1])
                         helper = 'wysna_div_i64_at' if name == 'wysna_div_at' else 'wysna_mod_i64_at'
                         return [self.write(result, f'{helper}({left}, {right}, {quote(source.file)}, {source.line}, {source.col})', boxed=False)]
                     if name == 'wysna_div_at' and t0 == TYPE_FLOAT and t1 == TYPE_FLOAT:
-                        left = self.scalar(operation.args[0])
-                        right = self.scalar(operation.args[1])
+                        left = self.scalar(eff_args[0])
+                        right = self.scalar(eff_args[1])
                         return [self.write(result, f'wysna_div_f64_at({left}, {right}, {quote(source.file)}, {source.line}, {source.col})', boxed=False)]
-                elif name == 'wysna_neg' and len(operation.args) == 1:
-                    t0 = self.slots[operation.args[0]].type_id
-                    operand = self.scalar(operation.args[0])
+                elif name == 'wysna_neg' and len(eff_args) == 1:
+                    t0 = self.slots[eff_args[0]].type_id
+                    operand = self.scalar(eff_args[0])
                     if t0 == TYPE_INT:
                         return [self.write(result, f'(int64_t)(0ULL - (uint64_t){operand})', boxed=False)]
                     if t0 == TYPE_FLOAT:
                         return [self.write(result, f'-{operand}', boxed=False)]
-                elif name == 'wysna_not' and len(operation.args) == 1:
-                    t0 = self.slots[operation.args[0]].type_id
-                    operand = self.scalar(operation.args[0])
+                elif name == 'wysna_not' and len(eff_args) == 1:
+                    t0 = self.slots[eff_args[0]].type_id
+                    operand = self.scalar(eff_args[0])
                     if t0 == TYPE_BOOL:
                         return [self.write(result, f'!{operand}', boxed=False)]
-                elif name in ('wysna_lt', 'wysna_le', 'wysna_gt', 'wysna_ge') and len(operation.args) == 2:
-                    t0 = self.slots[operation.args[0]].type_id
-                    t1 = self.slots[operation.args[1]].type_id
+                elif name in ('wysna_lt', 'wysna_le', 'wysna_gt', 'wysna_ge') and len(eff_args) == 2:
+                    t0 = self.slots[eff_args[0]].type_id
+                    t1 = self.slots[eff_args[1]].type_id
                     if (t0 == TYPE_INT and t1 == TYPE_INT) or (t0 == TYPE_FLOAT and t1 == TYPE_FLOAT):
-                        left = self.scalar(operation.args[0])
-                        right = self.scalar(operation.args[1])
+                        left = self.scalar(eff_args[0])
+                        right = self.scalar(eff_args[1])
                         op = {'wysna_lt': ' < ', 'wysna_le': ' <= ', 'wysna_gt': ' > ', 'wysna_ge': ' >= '}[name]
                         return [self.write(result, f'{left}{op}{right}', boxed=False)]
-                elif name in ('wysna_equal', 'wysna_not_equal') and len(operation.args) == 2:
-                    t0 = self.slots[operation.args[0]].type_id
-                    t1 = self.slots[operation.args[1]].type_id
+                elif name in ('wysna_equal', 'wysna_not_equal') and len(eff_args) == 2:
+                    t0 = self.slots[eff_args[0]].type_id
+                    t1 = self.slots[eff_args[1]].type_id
                     if ((t0 == TYPE_INT and t1 == TYPE_INT) or
                         (t0 == TYPE_FLOAT and t1 == TYPE_FLOAT) or
                         (t0 == TYPE_BOOL and t1 == TYPE_BOOL)):
-                        left = self.scalar(operation.args[0])
-                        right = self.scalar(operation.args[1])
+                        left = self.scalar(eff_args[0])
+                        right = self.scalar(eff_args[1])
                         op = ' == ' if name == 'wysna_equal' else ' != '
                         return [self.write(result, f'{left}{op}{right}', boxed=False)]
                 elif (name in ('wysna_index_get_at', 'wysna_index_get_owned_at', 'wysna_index_get', 'wysna_index_get_owned')
                       and data.get('source')
-                      and len(operation.args) == 2
-                      and self.slots[result].storage in ('integer', 'float', 'boolean')):
-                    recv_entry = self.interner.get_entry(self.slots[operation.args[0]].type_id)
-                    idx_slot_type = self.slots[operation.args[1]].type_id
-                    if recv_entry is not None and (recv_entry.tag == 'list' or (recv_entry.tag == 'dict' and recv_entry.data and recv_entry.data[0] == TYPE_INT)) and idx_slot_type == TYPE_INT:
-                        idx_expr = self.scalar(operation.args[1])
-                        prefix = 'wysna_list_get_' if recv_entry.tag == 'list' else 'wysna_dict_get_'
-                        suffix = {
-                            'integer': 'int_at',
-                            'float': 'float_at',
-                            'boolean': 'bool_at',
-                        }[self.slots[result].storage]
-                        return [self.write(result, f'{prefix}{suffix}({args[0]}, {idx_expr}, {quote(source.file)}, {source.line}, {source.col})', boxed=False)]
-                elif name == 'wysna_builtin_len' and len(operation.args) == 1 and self.slots[result].storage != 'value':
-                    arg_tag = self.interner.get_entry(self.slots[operation.args[0]].type_id).tag
+                      and len(eff_args) == 2):
+                    recv_entry = self.interner.get_entry(self.slots[eff_args[0]].type_id)
+                    idx_slot_type = self.slots[eff_args[1]].type_id
+                    res_storage = self.slots[result].storage
+                    if recv_entry is not None and idx_slot_type == TYPE_INT:
+                        if res_storage in ('integer', 'float', 'boolean') and (
+                            recv_entry.tag == 'list' or (recv_entry.tag == 'dict' and recv_entry.data and recv_entry.data[0] == TYPE_INT)
+                        ):
+                            idx_expr = self.scalar(eff_args[1])
+                            prefix = 'wysna_list_get_' if recv_entry.tag == 'list' else 'wysna_dict_get_'
+                            suffix = {
+                                'integer': 'int_at',
+                                'float': 'float_at',
+                                'boolean': 'bool_at',
+                            }[res_storage]
+                            return [self.write(result, f'{prefix}{suffix}({args[0]}, {idx_expr}, {quote(source.file)}, {source.line}, {source.col})', boxed=False)]
+                        if recv_entry.tag == 'list':
+                            idx_expr = self.scalar(eff_args[1])
+                            return [self.write(result, f'wysna_list_get_owned_at({args[0]}, {idx_expr}, {quote(source.file)}, {source.line}, {source.col})', consume=True)]
+                elif name == 'wysna_builtin_len' and len(eff_args) == 1 and self.slots[result].storage != 'value':
+                    arg_tag = self.interner.get_entry(self.slots[eff_args[0]].type_id).tag
                     len_helper = {'list': 'wysna_list_len_i64', 'dict': 'wysna_dict_len_i64', 'tuple': 'wysna_tuple_len_i64'}.get(arg_tag)
                     if len_helper is not None:
                         return [self.write(result, f'{len_helper}({args[0]})', boxed=False)]
-                elif name in ('wysna_unwrap_ok', 'wysna_unwrap_err', 'wysna_unwrap_optional') and len(operation.args) == 1:
+                elif name in ('wysna_unwrap_ok', 'wysna_unwrap_err', 'wysna_unwrap_optional') and len(eff_args) == 1:
                     res_slot = self.slots[result]
                     if res_slot.storage in ('integer', 'float', 'boolean') and res_slot.type_id in (TYPE_INT, TYPE_FLOAT, TYPE_BOOL):
                         peek_fn = {'wysna_unwrap_ok': 'wysna_peek_ok', 'wysna_unwrap_err': 'wysna_peek_err', 'wysna_unwrap_optional': 'wysna_peek_optional'}[name]
                         return [self.write(result, self.unbox_expression(f'{peek_fn}({args[0]})', res_slot.type_id), boxed=False)]
-                elif name == 'wysna_contains' and len(operation.args) == 2 and self.slots[result].storage != 'value':
-                    c_entry = self.interner.get_entry(self.slots[operation.args[0]].type_id)
-                    if c_entry is not None and c_entry.tag == 'dict' and self.slots[operation.args[1]].type_id == TYPE_INT:
-                        return [self.write(result, f'wysna_dict_contains_i64({args[0]}, {self.scalar(operation.args[1])})', boxed=False)]
+                elif name == 'wysna_contains' and len(eff_args) == 2 and self.slots[result].storage != 'value':
+                    c_entry = self.interner.get_entry(self.slots[eff_args[0]].type_id)
+                    if c_entry is not None and c_entry.tag == 'dict' and self.slots[eff_args[1]].type_id == TYPE_INT:
+                        return [self.write(result, f'wysna_dict_contains_i64({args[0]}, {self.scalar(eff_args[1])})', boxed=False)]
             if name in ('wysna_builtin_print', 'wysna_builtin_eprint'):
                 args = [str(len(args)), self.array(args)]
             elif name in ('wysna_enum', 'wysna_enum_payload'):
@@ -1220,6 +1295,17 @@ class CCodeGen:
                     reference = self.place(Place(place.root, place.projections[:-1]), source)
                     location = final.source
                     if parent_entry is not None and parent_entry.tag == 'list':
+                        rhs_id = eff_args[0]
+                        rhs_slot = self.slots[rhs_id]
+                        if final.type_id == TYPE_FLOAT and rhs_slot.type_id == TYPE_FLOAT and rhs_slot.storage == 'float':
+                            return [f'wysna_list_set_float_at({reference}, {self.scalar(final.index)}, {self.scalar(rhs_id)}, '
+                                    f'{quote(location.file)}, {location.line}, {location.col});']
+                        if final.type_id == TYPE_INT and rhs_slot.type_id == TYPE_INT and rhs_slot.storage == 'integer':
+                            return [f'wysna_list_set_int_at({reference}, {self.scalar(final.index)}, {self.scalar(rhs_id)}, '
+                                    f'{quote(location.file)}, {location.line}, {location.col});']
+                        if final.type_id == TYPE_BOOL and rhs_slot.type_id == TYPE_BOOL and rhs_slot.storage == 'boolean':
+                            return [f'wysna_list_set_bool_at({reference}, {self.scalar(final.index)}, {self.scalar(rhs_id)}, '
+                                    f'{quote(location.file)}, {location.line}, {location.col});']
                         return [f'wysna_list_set_at({reference}, {self.scalar(final.index)}, {args[0]}, '
                                 f'{quote(location.file)}, {location.line}, {location.col});']
                     if parent_entry is not None and parent_entry.tag == 'dict' and parent_entry.data[0] == TYPE_INT:
@@ -1233,13 +1319,13 @@ class CCodeGen:
                             if self._sync_info is not None else place.root
                         )
                         recv_name = self.name(recv_id)
-                        rhs_id = operation.args[0]
+                        rhs_id = eff_args[0]
                         rhs_slot = self.slots[rhs_id]
-                        if rhs_slot.type_id == TYPE_FLOAT and rhs_slot.storage == 'float':
+                        if final.type_id == TYPE_FLOAT and rhs_slot.type_id == TYPE_FLOAT and rhs_slot.storage == 'float':
                             return [f'wysna_obj_field_set_float_at({recv_name}, {final.index}, {self.scalar(rhs_id)});']
-                        if rhs_slot.type_id == TYPE_INT and rhs_slot.storage == 'integer':
+                        if final.type_id == TYPE_INT and rhs_slot.type_id == TYPE_INT and rhs_slot.storage == 'integer':
                             return [f'wysna_obj_field_set_int_at({recv_name}, {final.index}, {self.scalar(rhs_id)});']
-                        if rhs_slot.type_id == TYPE_BOOL and rhs_slot.storage == 'boolean':
+                        if final.type_id == TYPE_BOOL and rhs_slot.type_id == TYPE_BOOL and rhs_slot.storage == 'boolean':
                             return [f'wysna_obj_field_set_bool_at({recv_name}, {final.index}, {self.scalar(rhs_id)});']
                         return [f'wysna_obj_field_set_val_at({recv_name}, {final.index}, {args[0]});']
             return [f'wysna_assign({self.place(place, source)}, {args[0]});']
