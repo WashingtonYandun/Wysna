@@ -1,0 +1,268 @@
+import "std/text" as text
+
+pub struct CliError { message: str, flag: str }
+
+pub struct FlagSpec {
+    name: str,
+    short: str,
+    takes_value: bool,
+    required: bool,
+    default_value: str,
+    help: str,
+}
+
+pub struct ParsedArgs {
+    command: str,
+    flags: dict[str, bool],
+    values: dict[str, str],
+    positionals: list[str],
+}
+
+pub class Parser {
+    priv app_name: str
+    priv description: str
+    priv specs: list[FlagSpec]
+    priv commands: list[str]
+    priv command_helps: list[str]
+
+    pub fn init(name: str, description: str) {
+        this.app_name = name
+        this.description = description
+        this.specs = []
+        this.commands = []
+        this.command_helps = []
+    }
+
+    pub fn flag(name: str, short: str, help: str) -> unit {
+        this.specs.append(FlagSpec {
+            name: name,
+            short: short,
+            takes_value: false,
+            required: false,
+            default_value: "",
+            help: help,
+        })
+    }
+
+    pub fn option(name: str, short: str, default_value: str, required: bool, help: str) -> unit {
+        this.specs.append(FlagSpec {
+            name: name,
+            short: short,
+            takes_value: true,
+            required: required,
+            default_value: default_value,
+            help: help,
+        })
+    }
+
+    pub fn subcommand(name: str, help: str) -> unit {
+        this.commands.append(name)
+        this.command_helps.append(help)
+    }
+
+    priv fn find_long(name: str) -> FlagSpec? {
+        for spec in this.specs {
+            if spec.name == name { return Some(spec) }
+        }
+        return None
+    }
+
+    priv fn find_short(short_name: str) -> FlagSpec? {
+        for spec in this.specs {
+            if spec.short != "" and spec.short == short_name { return Some(spec) }
+        }
+        return None
+    }
+
+    priv fn has_subcommand(name: str) -> bool {
+        for cmd in this.commands {
+            if cmd == name { return true }
+        }
+        return false
+    }
+
+    pub fn parse(argv: list[str]) -> ParsedArgs ! CliError {
+        let mut flags: dict[str, bool] = {}
+        let mut values: dict[str, str] = {}
+        let mut seen_required: dict[str, bool] = {}
+        for spec in this.specs {
+            if spec.takes_value {
+                if spec.default_value != "" {
+                    values[spec.name] = spec.default_value
+                }
+            } else {
+                flags[spec.name] = false
+            }
+        }
+        let mut command = ""
+        let mut positionals: list[str] = []
+        let mut literal_only = false
+        let mut i = 0
+        let n = len(argv)
+        while i < n {
+            let arg = argv[i]
+            if literal_only {
+                positionals.append(arg)
+                i = i + 1
+                continue
+            }
+            if arg == "--" {
+                literal_only = true
+                i = i + 1
+                continue
+            }
+            if text.starts_with(arg, "--") and len(arg) > 2 {
+                let body = slice(arg, 2, len(arg))
+                match text.find(body, "=") {
+                    Some(eq_pos) => {
+                        let key = slice(body, 0, eq_pos)
+                        let val = slice(body, eq_pos + 1, len(body))
+                        match this.find_long(key) {
+                            Some(spec) => {
+                                if not spec.takes_value {
+                                    return Err(CliError { message: "flag does not accept a value", flag: "--" + key })
+                                }
+                                values[spec.name] = val
+                                seen_required[spec.name] = true
+                            },
+                            None => {
+                                return Err(CliError { message: "unknown option", flag: "--" + key })
+                            },
+                        }
+                    },
+                    None => {
+                        match this.find_long(body) {
+                            Some(spec) => {
+                                if spec.takes_value {
+                                    if i + 1 >= n {
+                                        return Err(CliError { message: "missing value for option", flag: "--" + body })
+                                    }
+                                    i = i + 1
+                                    values[spec.name] = argv[i]
+                                    seen_required[spec.name] = true
+                                } else {
+                                    flags[spec.name] = true
+                                }
+                            },
+                            None => {
+                                return Err(CliError { message: "unknown flag or option", flag: "--" + body })
+                            },
+                        }
+                    },
+                }
+                i = i + 1
+                continue
+            }
+            if text.starts_with(arg, "-") and len(arg) > 1 {
+                let rest = slice(arg, 1, len(arg))
+                let eq_idx = text.find(rest, "=")
+                match eq_idx {
+                    Some(pos) => {
+                        let s_key = slice(rest, 0, pos)
+                        let s_val = slice(rest, pos + 1, len(rest))
+                        match this.find_short(s_key) {
+                            Some(spec) => {
+                                if not spec.takes_value {
+                                    return Err(CliError { message: "flag does not accept a value", flag: "-" + s_key })
+                                }
+                                values[spec.name] = s_val
+                                seen_required[spec.name] = true
+                            },
+                            None => {
+                                return Err(CliError { message: "unknown short option", flag: "-" + s_key })
+                            },
+                        }
+                    },
+                    None => {
+                        if len(rest) == 1 {
+                            match this.find_short(rest) {
+                                Some(spec) => {
+                                    if spec.takes_value {
+                                        if i + 1 >= n {
+                                            return Err(CliError { message: "missing value for option", flag: "-" + rest })
+                                        }
+                                        i = i + 1
+                                        values[spec.name] = argv[i]
+                                        seen_required[spec.name] = true
+                                    } else {
+                                        flags[spec.name] = true
+                                    }
+                                },
+                                None => {
+                                    return Err(CliError { message: "unknown short flag", flag: "-" + rest })
+                                },
+                            }
+                        } else {
+                            # Bundled short flags like -vh
+                            for k in 0..len(rest) {
+                                let ch = rest[k]
+                                match this.find_short(ch) {
+                                    Some(spec) => {
+                                        if spec.takes_value {
+                                            return Err(CliError { message: "short option cannot be bundled with other flags", flag: "-" + ch })
+                                        }
+                                        flags[spec.name] = true
+                                    },
+                                    None => {
+                                        return Err(CliError { message: "unknown short flag", flag: "-" + ch })
+                                    },
+                                }
+                            }
+                        }
+                        let _short_done = true
+                    },
+                }
+                i = i + 1
+                continue
+            }
+            if command == "" and len(positionals) == 0 and this.has_subcommand(arg) {
+                command = arg
+            } else {
+                positionals.append(arg)
+            }
+            i = i + 1
+        }
+        for spec in this.specs {
+            if spec.takes_value and spec.required and not seen_required.contains(spec.name) {
+                return Err(CliError { message: "missing required option", flag: "--" + spec.name })
+            }
+        }
+        return ParsedArgs {
+            command: command,
+            flags: flags,
+            values: values,
+            positionals: positionals,
+        }
+    }
+
+    pub fn help_text() -> str {
+        let mut lines: list[str] = []
+        if this.description != "" {
+            lines.append(this.app_name + " - " + this.description)
+        } else {
+            lines.append(this.app_name)
+        }
+        if len(this.commands) > 0 {
+            lines.append("")
+            lines.append("Commands:")
+            for i in 0..len(this.commands) {
+                lines.append("  " + text.pad_right(this.commands[i], 16, " ") + this.command_helps[i])
+            }
+        }
+        if len(this.specs) > 0 {
+            lines.append("")
+            lines.append("Options:")
+            for spec in this.specs {
+                let short_col = if spec.short != "" { "-" + spec.short + ", " } else { "    " }
+                let val_col = if spec.takes_value { " <value>" } else { "" }
+                let label = "  " + short_col + "--" + spec.name + val_col
+                lines.append(text.pad_right(label, 26, " ") + spec.help)
+            }
+        }
+        return join_strings(lines, "\n")
+    }
+}
+
+pub fn parser(name: str, description: str) -> Parser {
+    return Parser(name, description)
+}

@@ -28,6 +28,68 @@ pub fn dirname(path: str) -> str {
     if boundary == 2 and path[1] == ":" { return slice(path, 0, 3) }
     return slice(path, 0, boundary)
 }
+pub fn is_abs(path: str) -> bool {
+    return is_absolute(path)
+}
+
+pub fn normalize(path: str) -> str {
+    if len(path) == 0 { return "." }
+    let mut unix_parts: list[str] = []
+    for i in 0..len(path) {
+        if path[i] == "\\" { unix_parts.append("/") } else { unix_parts.append(path[i]) }
+    }
+    let unix = join_strings(unix_parts, "")
+    let mut root = ""
+    let mut start = 0
+    if len(unix) >= 3 and unix[1] == ":" and unix[2] == "/" {
+        root = slice(unix, 0, 3)
+        start = 3
+    } elif unix[0] == "/" {
+        root = "/"
+        start = 1
+    }
+    let rest = slice(unix, start, len(unix))
+    let raw_parts = text.split(rest, "/")
+    let mut stack: list[str] = []
+    for seg in raw_parts {
+        if seg == "" or seg == "." { continue }
+        if seg == ".." {
+            if len(stack) > 0 and stack[len(stack) - 1] != ".." {
+                let mut trimmed: list[str] = []
+                for k in 0..(len(stack) - 1) { trimmed.append(stack[k]) }
+                stack = trimmed
+            } elif root == "" {
+                stack.append("..")
+            }
+        } else {
+            stack.append(seg)
+        }
+    }
+    let joined = join_strings(stack, "/")
+    if root != "" { return root + joined }
+    if joined == "" { return "." }
+    return joined
+}
+
+pub fn stem(path: str) -> str {
+    let name = basename(path)
+    let extension = ext(path)
+    if extension == "" { return name }
+    return slice(name, 0, len(name) - len(extension))
+}
+
+pub fn with_ext(path: str, new_ext: str) -> str {
+    let dir = dirname(path)
+    let base_stem = stem(path)
+    let mut clean_ext = new_ext
+    if clean_ext != "" and clean_ext[0] != "." {
+        clean_ext = "." + clean_ext
+    }
+    let filename = base_stem + clean_ext
+    if dir == "." and basename(path) == path { return filename }
+    return join(dir, filename)
+}
+
 pub fn ext(path: str) -> str {
     let name = basename(path)
     let mut dot = -1

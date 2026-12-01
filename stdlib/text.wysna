@@ -202,3 +202,98 @@ pub fn normalize_nfd(value: str) -> str {
 pub fn canonical_equal(left: str, right: str) -> bool {
     return normalize(left, 0) == normalize(right, 0)
 }
+
+fn is_ascii_ws(ch: str) -> bool {
+    let code = ord(ch)
+    return code == 32 or (code >= 9 and code <= 13)
+}
+
+pub fn split_whitespace(value: str) -> list[str] {
+    let mut out: list[str] = []
+    let n = len(value)
+    let mut i = 0
+    while i < n {
+        while i < n and is_ascii_ws(value[i]) {
+            i = i + 1
+        }
+        let start = i
+        while i < n and not is_ascii_ws(value[i]) {
+            i = i + 1
+        }
+        if i > start {
+            out.append(slice(value, start, i))
+        }
+    }
+    return out
+}
+
+pub fn strip_prefix(value: str, prefix: str) -> str {
+    if starts_with(value, prefix) {
+        return slice(value, len(prefix), len(value))
+    }
+    return value
+}
+
+pub fn strip_suffix(value: str, suffix: str) -> str {
+    if ends_with(value, suffix) {
+        return slice(value, 0, len(value) - len(suffix))
+    }
+    return value
+}
+
+pub fn pad_right(value: str, width: int, fill: str) -> str {
+    let size = len(fill)
+    let length = len(value)
+    if size == 0 or width <= length {
+        return value
+    }
+    let missing = width - length
+    let copies = missing / size + if missing % size != 0 { 1 } else { 0 }
+    let mut parts: list[str] = [value]
+    for _index in 0..copies {
+        parts.append(fill)
+    }
+    return join_strings(parts, "")
+}
+
+pub fn replace_first(value: str, pattern: str, replacement: str) -> str {
+    if len(pattern) == 0 { return value }
+    match find(value, pattern) {
+        Some(pos) => {
+            return slice(value, 0, pos) + replacement + slice(value, pos + len(pattern), len(value))
+        },
+        None => { return value },
+    }
+}
+
+pub fn rfind(value: str, pattern: str) -> int? {
+    let p_len = len(pattern)
+    let v_len = len(value)
+    if p_len > v_len { return None }
+    if p_len == 0 { return v_len }
+    let mut i = v_len - p_len
+    while i >= 0 {
+        if slice(value, i, i + p_len) == pattern {
+            return i
+        }
+        i = i - 1
+    }
+    return None
+}
+
+pub fn count(value: str, pattern: str) -> int {
+    let p_len = len(pattern)
+    let v_len = len(value)
+    if p_len == 0 or p_len > v_len { return 0 }
+    let mut total = 0
+    let mut i = 0
+    while i + p_len <= v_len {
+        if slice(value, i, i + p_len) == pattern {
+            total = total + 1
+            i = i + p_len
+        } else {
+            i = i + 1
+        }
+    }
+    return total
+}

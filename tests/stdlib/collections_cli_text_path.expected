@@ -1,0 +1,18 @@
+true false
+a/c/file.txt /x/z
+archive.tar /dir/file.md
+["one", "two", "three"]
+fn main
+hi... Z-b-a
+3 true 1
+2 true true ["b"]
+["a", "b", "c"] ["b"] ["a"]
+3 [1, 2, 3] [2]
+[[1, 2], [3, 4], [5]]
+[(1, "x"), (2, "y")]
+[1, 2, 3]
+[10, 20] [30]
+["x", "y", "z"]
+2 1
+build true app.bin ["src/main.wysna"]
+unknown flag or option:--unknown

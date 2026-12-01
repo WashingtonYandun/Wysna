@@ -2,39 +2,30 @@
 #ifndef WYSNA_HOST_MATH_H
 #define WYSNA_HOST_MATH_H
 
-#define WYSNA_DEFINE_MATH_UNARY(name, c_fn) \
-    WYSNA_RT_FN double name(double x) { return c_fn(x); }
+WYSNA_RT_FN double wysna_host_math_sqrt(double x) { return sqrt(x); }
+WYSNA_RT_FN double wysna_host_math_sin(double x) { return sin(x); }
+WYSNA_RT_FN double wysna_host_math_cos(double x) { return cos(x); }
+WYSNA_RT_FN double wysna_host_math_tan(double x) { return tan(x); }
+WYSNA_RT_FN double wysna_host_math_asin(double x) { return asin(x); }
+WYSNA_RT_FN double wysna_host_math_acos(double x) { return acos(x); }
+WYSNA_RT_FN double wysna_host_math_atan(double x) { return atan(x); }
+WYSNA_RT_FN double wysna_host_math_floor(double x) { return floor(x); }
+WYSNA_RT_FN double wysna_host_math_ceil(double x) { return ceil(x); }
+WYSNA_RT_FN double wysna_host_math_round(double x) { return round(x); }
+WYSNA_RT_FN double wysna_host_math_trunc(double x) { return trunc(x); }
+WYSNA_RT_FN double wysna_host_math_fabs(double x) { return fabs(x); }
+WYSNA_RT_FN double wysna_host_math_log(double x) { return log(x); }
+WYSNA_RT_FN double wysna_host_math_log2(double x) { return log2(x); }
+WYSNA_RT_FN double wysna_host_math_log10(double x) { return log10(x); }
+WYSNA_RT_FN double wysna_host_math_exp(double x) { return exp(x); }
 
-#define WYSNA_DEFINE_MATH_BINARY(name, c_fn) \
-    WYSNA_RT_FN double name(double x, double y) { return c_fn(x, y); }
-
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_sqrt, sqrt)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_sin, sin)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_cos, cos)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_tan, tan)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_asin, asin)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_acos, acos)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_atan, atan)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_floor, floor)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_ceil, ceil)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_round, round)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_trunc, trunc)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_fabs, fabs)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_log, log)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_log2, log2)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_log10, log10)
-WYSNA_DEFINE_MATH_UNARY(wysna_host_math_exp, exp)
-
-WYSNA_DEFINE_MATH_BINARY(wysna_host_math_pow, pow)
-WYSNA_DEFINE_MATH_BINARY(wysna_host_math_atan2, atan2)
-WYSNA_DEFINE_MATH_BINARY(wysna_host_math_hypot, hypot)
-WYSNA_DEFINE_MATH_BINARY(wysna_host_math_fmod, fmod)
+WYSNA_RT_FN double wysna_host_math_pow(double x, double y) { return pow(x, y); }
+WYSNA_RT_FN double wysna_host_math_atan2(double y, double x) { return atan2(y, x); }
+WYSNA_RT_FN double wysna_host_math_hypot(double x, double y) { return hypot(x, y); }
+WYSNA_RT_FN double wysna_host_math_fmod(double x, double y) { return fmod(x, y); }
 
 WYSNA_RT_FN int64_t wysna_host_math_is_nan(double x) { return isnan(x) ? 1 : 0; }
 WYSNA_RT_FN int64_t wysna_host_math_is_inf(double x) { return isinf(x) ? 1 : 0; }
 WYSNA_RT_FN int64_t wysna_host_math_is_finite(double x) { return isfinite(x) ? 1 : 0; }
-
-#undef WYSNA_DEFINE_MATH_UNARY
-#undef WYSNA_DEFINE_MATH_BINARY
 
 #endif /* WYSNA_HOST_MATH_H */

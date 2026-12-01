@@ -1,0 +1,624 @@
+pub struct RegexError { message: str, position: int }
+pub struct Match { text: str, start: int, end: int }
+
+let OP_LIT = 0
+let OP_ANY = 1
+let OP_CLASS = 2
+let OP_NEG_CLASS = 3
+let OP_ANCHOR_START = 4
+let OP_ANCHOR_END = 5
+let OP_SPLIT = 6
+let OP_JMP = 7
+let OP_MATCH = 8
+
+let MAX_PATTERN_LEN = 2048
+let MAX_INSNS = 4096
+
+struct CharClass {
+    negated: bool,
+    starts: list[int],
+    ends: list[int],
+}
+
+struct Insn {
+    op: int,
+    arg: int,
+    out1: int,
+    out2: int,
+}
+
+fn char_class_matches(cc: CharClass, cp: int) -> bool {
+    let mut hit = false
+    for i in 0..len(cc.starts) {
+        if cp >= cc.starts[i] and cp <= cc.ends[i] {
+            hit = true
+            break
+        }
+    }
+    if cc.negated { return not hit }
+    return hit
+}
+
+fn escape_class_ranges(kind: str) -> list[int] {
+    if kind == "d" or kind == "D" {
+        return [48, 57]
+    }
+    if kind == "w" or kind == "W" {
+        return [48, 57, 65, 90, 95, 95, 97, 122]
+    }
+    if kind == "s" or kind == "S" {
+        return [32, 32, 9, 13]
+    }
+    return []
+}
+
+struct Frag {
+    ok: bool,
+    start: int,
+    outs: list[int],
+}
+
+class NfaCompiler {
+    priv pat: str
+    priv n: int
+    priv pos: int
+    pub insns: list[Insn]
+    pub classes: list[CharClass]
+    pub error_msg: str
+    pub error_pos: int
+
+    pub fn init(pattern: str) {
+        this.pat = pattern
+        this.n = len(pattern)
+        this.pos = 0
+        this.insns = []
+        this.classes = []
+        this.error_msg = ""
+        this.error_pos = 0
+    }
+
+    priv fn fail(msg: str, at: int) -> Frag {
+        if this.error_msg == "" {
+            this.error_msg = msg
+            this.error_pos = at
+        }
+        return Frag { ok: false, start: -1, outs: [] }
+    }
+
+    priv fn emit(op: int, arg: int, out1: int, out2: int) -> int {
+        if len(this.insns) >= MAX_INSNS {
+            let _f = this.fail("compiled regex exceeds instruction limit", this.pos)
+            return -1
+        }
+        let idx = len(this.insns)
+        this.insns.append(Insn { op: op, arg: arg, out1: out1, out2: out2 })
+        return idx
+    }
+
+    priv fn patch_outs(outs: list[int], target: int) -> unit {
+        for packed in outs {
+            let idx = packed / 2
+            let slot = packed % 2
+            let old = this.insns[idx]
+            if slot == 0 {
+                this.insns[idx] = Insn { op: old.op, arg: old.arg, out1: target, out2: old.out2 }
+            } else {
+                this.insns[idx] = Insn { op: old.op, arg: old.arg, out1: old.out1, out2: target }
+            }
+        }
+    }
+
+    priv fn make_single_class(negated: bool, starts: list[int], ends: list[int]) -> int {
+        let idx = len(this.classes)
+        this.classes.append(CharClass { negated: negated, starts: starts, ends: ends })
+        return idx
+    }
+
+    priv fn parse_escape_cp() -> int ! RegexError {
+        if this.pos >= this.n {
+            return Err(RegexError { message: "trailing backslash in pattern", position: this.pos - 1 })
+        }
+        let ch = this.pat[this.pos]
+        this.pos = this.pos + 1
+        if ch == "n" { return 10 }
+        if ch == "r" { return 13 }
+        if ch == "t" { return 9 }
+        return ord(ch)
+    }
+
+    priv fn parse_char_class(open_pos: int) -> Frag {
+        let mut negated = false
+        if this.pos < this.n and this.pat[this.pos] == "^" {
+            negated = true
+            this.pos = this.pos + 1
+        }
+        let mut starts: list[int] = []
+        let mut ends: list[int] = []
+        let mut first = true
+        while this.pos < this.n {
+            let ch = this.pat[this.pos]
+            if ch == "]" and not first {
+                this.pos = this.pos + 1
+                let c_idx = this.make_single_class(false, starts, ends)
+                let op = if negated { OP_NEG_CLASS } else { OP_CLASS }
+                let idx = this.emit(op, c_idx, -1, -1)
+                if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+                return Frag { ok: true, start: idx, outs: [idx * 2] }
+            }
+            first = false
+            let item_pos = this.pos
+            let mut item_cp = 0
+            let mut handled_shorthand = false
+            if ch == "\\" {
+                this.pos = this.pos + 1
+                if this.pos >= this.n {
+                    return this.fail("unterminated character class", open_pos)
+                }
+                let esc = this.pat[this.pos]
+                if esc == "d" or esc == "w" or esc == "s" {
+                    this.pos = this.pos + 1
+                    let pairs = escape_class_ranges(esc)
+                    let mut pi = 0
+                    while pi < len(pairs) {
+                        starts.append(pairs[pi])
+                        ends.append(pairs[pi + 1])
+                        pi = pi + 2
+                    }
+                    handled_shorthand = true
+                } elif esc == "D" or esc == "W" or esc == "S" {
+                    return this.fail("negated escape shorthand inside character class is unsupported", item_pos)
+                } else {
+                    item_cp = this.parse_escape_cp() else err {
+                        return this.fail(err.message, err.position)
+                    }
+                }
+            } else {
+                this.pos = this.pos + 1
+                item_cp = ord(ch)
+            }
+            if handled_shorthand {
+                continue
+            }
+            if this.pos + 1 < this.n and this.pat[this.pos] == "-" and this.pat[this.pos + 1] != "]" {
+                let dash_pos = this.pos
+                this.pos = this.pos + 1
+                let mut end_cp = 0
+                let end_ch = this.pat[this.pos]
+                if end_ch == "\\" {
+                    this.pos = this.pos + 1
+                    if this.pos >= this.n { return this.fail("unterminated character class", open_pos) }
+                    let esc2 = this.pat[this.pos]
+                    if esc2 == "d" or esc2 == "D" or esc2 == "w" or esc2 == "W" or esc2 == "s" or esc2 == "S" {
+                        return this.fail("cannot use character class shorthand as range endpoint", this.pos)
+                    }
+                    end_cp = this.parse_escape_cp() else err {
+                        return this.fail(err.message, err.position)
+                    }
+                } else {
+                    this.pos = this.pos + 1
+                    end_cp = ord(end_ch)
+                }
+                if end_cp < item_cp {
+                    return this.fail("character class range out of order", dash_pos)
+                }
+                starts.append(item_cp)
+                ends.append(end_cp)
+            } else {
+                starts.append(item_cp)
+                ends.append(item_cp)
+            }
+        }
+        return this.fail("unterminated character class", open_pos)
+    }
+
+    priv fn parse_atom() -> Frag {
+        if this.pos >= this.n {
+            return this.fail("unexpected end of pattern", this.pos)
+        }
+        let here = this.pos
+        let ch = this.pat[this.pos]
+        if ch == "*" or ch == "+" or ch == "?" {
+            return this.fail("nothing to repeat before quantifier", here)
+        }
+        if ch == "(" {
+            this.pos = this.pos + 1
+            let inner = this.parse_alt()
+            if not inner.ok { return inner }
+            if this.pos >= this.n or this.pat[this.pos] != ")" {
+                return this.fail("unclosed group '('", here)
+            }
+            this.pos = this.pos + 1
+            return inner
+        }
+        if ch == "[" {
+            this.pos = this.pos + 1
+            return this.parse_char_class(here)
+        }
+        if ch == "." {
+            this.pos = this.pos + 1
+            let idx = this.emit(OP_ANY, 0, -1, -1)
+            if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+            return Frag { ok: true, start: idx, outs: [idx * 2] }
+        }
+        if ch == "^" {
+            this.pos = this.pos + 1
+            let idx = this.emit(OP_ANCHOR_START, 0, -1, -1)
+            if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+            return Frag { ok: true, start: idx, outs: [idx * 2] }
+        }
+        if ch == "$" {
+            this.pos = this.pos + 1
+            let idx = this.emit(OP_ANCHOR_END, 0, -1, -1)
+            if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+            return Frag { ok: true, start: idx, outs: [idx * 2] }
+        }
+        if ch == "\\" {
+            this.pos = this.pos + 1
+            if this.pos >= this.n {
+                return this.fail("trailing backslash in pattern", here)
+            }
+            let esc = this.pat[this.pos]
+            if esc == "d" or esc == "D" or esc == "w" or esc == "W" or esc == "s" or esc == "S" {
+                this.pos = this.pos + 1
+                let mut starts: list[int] = []
+                let mut ends: list[int] = []
+                let pairs = escape_class_ranges(esc)
+                let mut pi = 0
+                while pi < len(pairs) {
+                    starts.append(pairs[pi])
+                    ends.append(pairs[pi + 1])
+                    pi = pi + 2
+                }
+                let neg = esc == "D" or esc == "W" or esc == "S"
+                let c_idx = this.make_single_class(false, starts, ends)
+                let op = if neg { OP_NEG_CLASS } else { OP_CLASS }
+                let idx = this.emit(op, c_idx, -1, -1)
+                if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+                return Frag { ok: true, start: idx, outs: [idx * 2] }
+            }
+            let cp = this.parse_escape_cp() else err {
+                return this.fail(err.message, err.position)
+            }
+            let idx = this.emit(OP_LIT, cp, -1, -1)
+            if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+            return Frag { ok: true, start: idx, outs: [idx * 2] }
+        }
+        this.pos = this.pos + 1
+        let idx = this.emit(OP_LIT, ord(ch), -1, -1)
+        if idx < 0 { return Frag { ok: false, start: -1, outs: [] } }
+        return Frag { ok: true, start: idx, outs: [idx * 2] }
+    }
+
+    priv fn parse_quant() -> Frag {
+        let mut frag = this.parse_atom()
+        if not frag.ok { return frag }
+        while this.pos < this.n {
+            let q = this.pat[this.pos]
+            if q != "*" and q != "+" and q != "?" {
+                break
+            }
+            let q_pos = this.pos
+            this.pos = this.pos + 1
+            if this.pos < this.n and (this.pat[this.pos] == "*" or this.pat[this.pos] == "+" or this.pat[this.pos] == "?") {
+                return this.fail("nested quantifier is invalid", q_pos + 1)
+            }
+            if q == "?" {
+                let s = this.emit(OP_SPLIT, 0, frag.start, -1)
+                if s < 0 { return Frag { ok: false, start: -1, outs: [] } }
+                let mut next_outs: list[int] = []
+                for o in frag.outs { next_outs.append(o) }
+                next_outs.append((s * 2) + 1)
+                frag = Frag { ok: true, start: s, outs: next_outs }
+            } elif q == "*" {
+                let s = this.emit(OP_SPLIT, 0, frag.start, -1)
+                if s < 0 { return Frag { ok: false, start: -1, outs: [] } }
+                this.patch_outs(frag.outs, s)
+                frag = Frag { ok: true, start: s, outs: [(s * 2) + 1] }
+            } else {
+                let s = this.emit(OP_SPLIT, 0, frag.start, -1)
+                if s < 0 { return Frag { ok: false, start: -1, outs: [] } }
+                this.patch_outs(frag.outs, s)
+                frag = Frag { ok: true, start: frag.start, outs: [(s * 2) + 1] }
+            }
+        }
+        return frag
+    }
+
+    priv fn parse_seq() -> Frag {
+        let mut has_frag = false
+        let mut cur_start = -1
+        let mut cur_outs: list[int] = []
+        while this.pos < this.n {
+            let ch = this.pat[this.pos]
+            if ch == ")" or ch == "|" {
+                break
+            }
+            let next = this.parse_quant()
+            if not next.ok { return next }
+            if not has_frag {
+                has_frag = true
+                cur_start = next.start
+                cur_outs = next.outs
+            } else {
+                this.patch_outs(cur_outs, next.start)
+                cur_outs = next.outs
+            }
+        }
+        if not has_frag {
+            let j = this.emit(OP_JMP, 0, -1, -1)
+            if j < 0 { return Frag { ok: false, start: -1, outs: [] } }
+            return Frag { ok: true, start: j, outs: [j * 2] }
+        }
+        return Frag { ok: true, start: cur_start, outs: cur_outs }
+    }
+
+    pub fn parse_alt() -> Frag {
+        let mut acc = this.parse_seq()
+        if not acc.ok { return acc }
+        while this.pos < this.n and this.pat[this.pos] == "|" {
+            this.pos = this.pos + 1
+            let rhs = this.parse_seq()
+            if not rhs.ok { return rhs }
+            let s = this.emit(OP_SPLIT, 0, acc.start, rhs.start)
+            if s < 0 { return Frag { ok: false, start: -1, outs: [] } }
+            let mut merged: list[int] = []
+            for o in acc.outs { merged.append(o) }
+            for o in rhs.outs { merged.append(o) }
+            acc = Frag { ok: true, start: s, outs: merged }
+        }
+        return acc
+    }
+
+    pub fn build() -> int ! RegexError {
+        if this.n > MAX_PATTERN_LEN {
+            return Err(RegexError { message: "pattern exceeds maximum length", position: MAX_PATTERN_LEN })
+        }
+        let top = this.parse_alt()
+        if not top.ok {
+            return Err(RegexError { message: this.error_msg, position: this.error_pos })
+        }
+        if this.pos < this.n {
+            return Err(RegexError { message: "unexpected token in pattern", position: this.pos })
+        }
+        let m_idx = this.emit(OP_MATCH, 0, -1, -1)
+        if m_idx < 0 {
+            return Err(RegexError { message: this.error_msg, position: this.error_pos })
+        }
+        this.patch_outs(top.outs, m_idx)
+        return top.start
+    }
+}
+
+pub class Regex {
+    priv pat: str
+    priv start_pc: int
+    priv insns: list[Insn]
+    priv classes: list[CharClass]
+
+    pub fn init(pattern: str, start_pc: int, insns: list[Insn], classes: list[CharClass]) {
+        this.pat = pattern
+        this.start_pc = start_pc
+        this.insns = insns
+        this.classes = classes
+    }
+
+    pub fn pattern() -> str { return this.pat }
+
+    priv fn match_at(text: str, start_pos: int) -> int {
+        let text_len = len(text)
+        let n_insns = len(this.insns)
+        let mut visited: list[int] = []
+        for _k in 0..n_insns { visited.append(0) }
+        let mut gen = 1
+        let mut cur: list[int] = []
+        let mut eps_stack: list[int] = [this.start_pc]
+        while len(eps_stack) > 0 {
+            let pc = eps_stack.pop()
+            if pc < 0 or visited[pc] == gen { continue }
+            visited[pc] = gen
+            let insn = this.insns[pc]
+            if insn.op == OP_JMP {
+                eps_stack.append(insn.out1)
+            } elif insn.op == OP_SPLIT {
+                eps_stack.append(insn.out2)
+                eps_stack.append(insn.out1)
+            } elif insn.op == OP_ANCHOR_START {
+                if start_pos == 0 { eps_stack.append(insn.out1) }
+            } elif insn.op == OP_ANCHOR_END {
+                if start_pos == text_len { eps_stack.append(insn.out1) }
+            } else {
+                cur.append(pc)
+            }
+        }
+        let mut best_end = -1
+        for pc in cur {
+            if this.insns[pc].op == OP_MATCH {
+                best_end = start_pos
+                break
+            }
+        }
+        let mut pos = start_pos
+        while pos < text_len and len(cur) > 0 {
+            let cp = ord(text[pos])
+            gen = gen + 1
+            let mut nxt: list[int] = []
+            let next_pos = pos + 1
+            for pc in cur {
+                let insn = this.insns[pc]
+                let mut matched = false
+                if insn.op == OP_LIT {
+                    matched = cp == insn.arg
+                } elif insn.op == OP_ANY {
+                    matched = cp != 10
+                } elif insn.op == OP_CLASS {
+                    matched = char_class_matches(this.classes[insn.arg], cp)
+                } elif insn.op == OP_NEG_CLASS {
+                    matched = not char_class_matches(this.classes[insn.arg], cp)
+                }
+                if matched and insn.out1 >= 0 {
+                    eps_stack.append(insn.out1)
+                    while len(eps_stack) > 0 {
+                        let epc = eps_stack.pop()
+                        if epc < 0 or visited[epc] == gen { continue }
+                        visited[epc] = gen
+                        let einsn = this.insns[epc]
+                        if einsn.op == OP_JMP {
+                            eps_stack.append(einsn.out1)
+                        } elif einsn.op == OP_SPLIT {
+                            eps_stack.append(einsn.out2)
+                            eps_stack.append(einsn.out1)
+                        } elif einsn.op == OP_ANCHOR_START {
+                            if next_pos == 0 { eps_stack.append(einsn.out1) }
+                        } elif einsn.op == OP_ANCHOR_END {
+                            if next_pos == text_len { eps_stack.append(einsn.out1) }
+                        } else {
+                            nxt.append(epc)
+                        }
+                    }
+                }
+            }
+            cur = nxt
+            for pc in cur {
+                if this.insns[pc].op == OP_MATCH {
+                    best_end = next_pos
+                    break
+                }
+            }
+            pos = next_pos
+        }
+        return best_end
+    }
+
+    pub fn find(text: str) -> Match? {
+        let text_len = len(text)
+        for start in 0..(text_len + 1) {
+            let end_pos = this.match_at(text, start)
+            if end_pos >= start {
+                return Some(Match {
+                    text: slice(text, start, end_pos),
+                    start: start,
+                    end: end_pos,
+                })
+            }
+        }
+        return None
+    }
+
+    pub fn is_match(text: str) -> bool {
+        match this.find(text) {
+            Some(_) => { return true },
+            None => { return false },
+        }
+    }
+
+    pub fn find_all(text: str) -> list[Match] {
+        let text_len = len(text)
+        let mut out: list[Match] = []
+        let mut pos = 0
+        while pos <= text_len {
+            let end_pos = this.match_at(text, pos)
+            if end_pos >= pos {
+                out.append(Match {
+                    text: slice(text, pos, end_pos),
+                    start: pos,
+                    end: end_pos,
+                })
+                if end_pos > pos {
+                    pos = end_pos
+                } else {
+                    pos = pos + 1
+                }
+            } else {
+                pos = pos + 1
+            }
+        }
+        return out
+    }
+
+    pub fn replace(text: str, replacement: str) -> str {
+        match this.find(text) {
+            Some(hit) => {
+                return slice(text, 0, hit.start) + replacement + slice(text, hit.end, len(text))
+            },
+            None => { return text },
+        }
+    }
+
+    pub fn replace_all(text: str, replacement: str) -> str {
+        let hits = this.find_all(text)
+        if len(hits) == 0 { return text }
+        let mut parts: list[str] = []
+        let mut cursor = 0
+        for hit in hits {
+            if hit.start > cursor {
+                parts.append(slice(text, cursor, hit.start))
+            }
+            parts.append(replacement)
+            cursor = hit.end
+        }
+        if cursor < len(text) {
+            parts.append(slice(text, cursor, len(text)))
+        }
+        return join_strings(parts, "")
+    }
+
+    pub fn split(text: str) -> list[str] {
+        let hits = this.find_all(text)
+        let mut out: list[str] = []
+        let mut cursor = 0
+        for hit in hits {
+            out.append(slice(text, cursor, hit.start))
+            cursor = hit.end
+        }
+        out.append(slice(text, cursor, len(text)))
+        return out
+    }
+}
+
+pub fn compile(pattern: str) -> Regex ! RegexError {
+    let comp = NfaCompiler(pattern)
+    let start_pc = comp.build()?
+    return Regex(pattern, start_pc, comp.insns, comp.classes)
+}
+
+pub fn is_match(pattern: str, text: str) -> bool ! RegexError {
+    let re = compile(pattern)?
+    return re.is_match(text)
+}
+
+pub fn find(pattern: str, text: str) -> Match? ! RegexError {
+    let re = compile(pattern)?
+    return re.find(text)
+}
+
+pub fn find_all(pattern: str, text: str) -> list[Match] ! RegexError {
+    let re = compile(pattern)?
+    return re.find_all(text)
+}
+
+pub fn replace(pattern: str, text: str, replacement: str) -> str ! RegexError {
+    let re = compile(pattern)?
+    return re.replace(text, replacement)
+}
+
+pub fn replace_all(pattern: str, text: str, replacement: str) -> str ! RegexError {
+    let re = compile(pattern)?
+    return re.replace_all(text, replacement)
+}
+
+pub fn split(pattern: str, text: str) -> list[str] ! RegexError {
+    let re = compile(pattern)?
+    return re.split(text)
+}
+
+pub fn escape(literal: str) -> str {
+    let mut parts: list[str] = []
+    for i in 0..len(literal) {
+        let ch = literal[i]
+        if ch == "." or ch == "^" or ch == "$" or ch == "*" or ch == "+" or ch == "?" or ch == "(" or ch == ")" or ch == "[" or ch == "]" or ch == "{" or ch == "}" or ch == "|" or ch == "\\" {
+            parts.append("\\")
+        }
+        parts.append(ch)
+    }
+    return join_strings(parts, "")
+}
