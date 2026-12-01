@@ -17,7 +17,7 @@ selfhost:
 	@echo "[OK] Native self-hosted compiler binary ready at .wysna_cache/wysna_selfhost"
 
 install:
-	./install.sh "$(BINDIR)"
+	./tools/install_dev.sh "$(BINDIR)"
 
 uninstall:
 	rm -f "$(BINDIR)/wysna"

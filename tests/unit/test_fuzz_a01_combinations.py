@@ -168,11 +168,11 @@ class TestFuzzA01Combinations(unittest.TestCase):
             self.assertEqual(report["kind"], "positive")
 
     def test_fuzz_a01_v08_reference_projects_cli_and_json_contracts(self):
-        """v0.8 reference project (wysofia-ops + multi-file generics/errors/closures/async) keeps CLI/JSON contracts."""
+        """v0.8 reference project (audit-ops + multi-file generics/errors/closures/async) keeps CLI/JSON contracts."""
         with tempfile.TemporaryDirectory(prefix="wysna-fuzz-ref-") as td:
             tmp_path = Path(td)
-            ops_copy = tmp_path / "wysofia-ops"
-            shutil.copytree(ROOT / "examples/wysofia-ops", ops_copy)
+            ops_copy = tmp_path / "audit-ops"
+            shutil.copytree(ROOT / "examples/audit-ops", ops_copy)
             manifest = ops_copy / "wysna.toml"
             checked = _run_cli(ops_copy, "project", "check", "--manifest", str(manifest), "--output-format=json-v1")
             self.assertEqual(checked.returncode, 0, checked.stderr)

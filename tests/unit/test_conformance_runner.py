@@ -36,7 +36,8 @@ def _run_fixture(
             if not missing_expected:
                 (root / 'examples/showcase.expected').write_text('ok\n', encoding='utf-8')
             if include_support:
-                (root / 'examples/http_json_client.wysna').write_text('fn main() {}\n', encoding='utf-8')
+                (root / 'examples/basics').mkdir(parents=True, exist_ok=True)
+                (root / 'examples/basics/http_json_client.wysna').write_text('fn main() {}\n', encoding='utf-8')
         stack.enter_context(patch.object(runner, '__file__', str(root / 'run_conformance.py')))
         stack.enter_context(patch('tests.formatter_contract.formatter_paths', return_value=[]))
         stack.enter_context(patch.object(runner, 'sha256_file', return_value='same-stage-hash'))

@@ -7,22 +7,21 @@ LLVM is an explicit option; C99 remains the default. Wysna Compiler and its
 Python-free native SDK continue to use C99. The separate [Seed LLVM SDK](LLVM_SDK.md)
 bundles pinned native LLVM tools and Zig and explicitly requires host Python.
 
-## Mantenimiento de la calificación
+## Qualification maintenance
 
-La congelación conserva la reparación de regresiones y los controles existentes.
-Los pánicos deben conservar código, ubicación y stack de llamadas idénticos a C99,
-también en `release` y `size`. El emisor LLVM registra y retira los frames de las
-funciones síncronas mediante el puente del runtime; los retornos normales no deben
-dejar frames activos y los nombres de módulos se presentan igual que en C99.
-Esto no modifica la ABI 3 de valores ni amplía el contrato de funciones async.
+The freeze preserves regression fixes and existing qualification gates.
+Panics must retain identical error codes, locations, and call stacks to the C99
+lowering backend, including in `release` and `size` profiles. The LLVM emitter
+pushes and pops frames for synchronous functions through the runtime bridge; normal
+returns must not leave active frames, and module names must match C99 output.
+This does not alter Value ABI v3 or widen the async function contract.
 
-`python -m tests.unit.test_llvm_backend` comprueba la paridad de los pánicos,
-incluidos imports y retornos escalares, gestionados y unitarios.
-`python -m tests.unit.test_llvm_evidence` compila y ejecuta un programa mediante
-el CLI del benchmark desde un directorio temporal con Python aislado (`-I`).
-El benchmark declara sus rutas de importación sin depender de `PYTHONPATH`.
-La calificación completa sigue comparando íntegramente salida, error y estado
-de terminación; sus perfiles, muestras y umbrales permanecen vigentes.
+`python -m tests.unit.test_llvm_backend` verifies panic parity, including imports
+and scalar, managed, and unit returns. `python -m tests.unit.test_llvm_evidence`
+compiles and runs a program through the benchmark CLI from an isolated directory
+with `-I` and explicit import paths without relying on `PYTHONPATH`. Full
+qualification continues comparing stdout, stderr, and exit codes across existing
+profiles, sample sizes, and budgets.
 
 ## Installation and commands
 

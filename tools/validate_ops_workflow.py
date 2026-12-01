@@ -22,7 +22,7 @@ def validate(sdk: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="wysna ingestion á ") as temporary:
         work = Path(temporary)
         application = work / "application with spaces"
-        shutil.copytree(ROOT / "examples/wysofia-ops", application)
+        shutil.copytree(ROOT / "examples/audit-ops", application)
         environment = isolated_environment(work)
         executable = sdk / ("bin/wysna.exe" if os.name == "nt" else "bin/wysna")
         manifest = application / "wysna.toml"

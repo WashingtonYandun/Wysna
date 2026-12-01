@@ -3,8 +3,8 @@ import "audit.wysna" as audit
 fn main() -> unit {
     let batch_json = (
         "[" +
-        "{\"service\":\"maby-router\",\"status_code\":200,\"latency_ms\":90,\"token_cost\":100}," +
-        "{\"service\":\"wyedge-live\",\"status_code\":404,\"latency_ms\":420,\"token_cost\":200}," +
+        "{\"service\":\"api-gateway\",\"status_code\":200,\"latency_ms\":90,\"token_cost\":100}," +
+        "{\"service\":\"rate-limiter\",\"status_code\":404,\"latency_ms\":420,\"token_cost\":200}," +
         "{\"service\":\"core-api\",\"status_code\":500,\"latency_ms\":1900,\"token_cost\":300}" +
         "]"
     )
