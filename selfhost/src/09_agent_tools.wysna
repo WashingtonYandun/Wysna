@@ -1681,6 +1681,34 @@ fn tool_find_nth_match(hay: str, needle: str) -> list[int] {
     return [count, first_idx]
 }
 
+fn tool_replace_lf_with_crlf(text: str) -> str {
+    let mut parts: list[str] = []
+    for i in 0..len(text) {
+        if text[i] == "\n" { parts.append("\r\n") } else { parts.append(text[i]) }
+    }
+    return join_strings(parts, "")
+}
+
+fn tool_surgical_replace_unique(hay: str, old_text: str, new_text: str) -> list[str] {
+    let mut eff_old = old_text
+    let mut eff_new = new_text
+    let mut hit = tool_find_nth_match(hay, eff_old)
+    if hit[0] == 0 and tool_find_nth_match(hay, "\r\n")[0] > 0 and tool_find_nth_match(old_text, "\r")[0] == 0 and tool_find_nth_match(old_text, "\n")[0] > 0 {
+        let candidate = tool_replace_lf_with_crlf(old_text)
+        let retry = tool_find_nth_match(hay, candidate)
+        if retry[0] > 0 {
+            eff_old = candidate
+            if tool_find_nth_match(new_text, "\r")[0] == 0 {
+                eff_new = tool_replace_lf_with_crlf(new_text)
+            }
+            hit = retry
+        }
+    }
+    if hit[0] != 1 { return ["0", str(hit[0])] }
+    let pos = hit[1]
+    return ["1", slice(hay, 0, pos) + eff_new + slice(hay, pos + len(eff_old), len(hay))]
+}
+
 fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     let mut file = ""
     let mut symbol = ""
@@ -1836,12 +1864,11 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     let mut final_rep = replacement
     if any_surgical {
         let sym_slice = slice(src, target.start_char, target.end_char)
-        let hit = tool_find_nth_match(sym_slice, old_text)
-        if hit[0] != 1 {
-            report_error(file, "W5002", target.line, target.col, "Patch target matched " + str(hit[0]) + " times inside symbol '" + symbol + "' (expected 1)")
+        let patched = tool_surgical_replace_unique(sym_slice, old_text, new_text)
+        if patched[0] != "1" {
+            report_error(file, "W5002", target.line, target.col, "Patch target matched " + patched[1] + " times inside symbol '" + symbol + "' (expected 1)")
         }
-        let pos = hit[1]
-        final_rep = slice(sym_slice, 0, pos) + new_text + slice(sym_slice, pos + len(old_text), len(sym_slice))
+        final_rep = patched[1]
     }
     let candidate = slice(src, 0, target.start_char) + final_rep + slice(src, target.end_char, len(src))
     let canonical = module_canonical(file)

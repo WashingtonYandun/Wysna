@@ -186,6 +186,23 @@ def write_workspace_operations(operations, verify_revision):
             raise
 
 
+def replace_unique_snippet(text: str, old_text: str, new_text: str) -> tuple[str | None, int]:
+    """Replace one exact match, falling back to CRLF normalization when text uses CRLF and old_text uses LF."""
+    matches = text.count(old_text)
+    eff_old = old_text
+    eff_new = new_text
+    if matches == 0 and "\r\n" in text and "\r" not in old_text and "\n" in old_text:
+        candidate_old = old_text.replace("\n", "\r\n")
+        matches = text.count(candidate_old)
+        if matches > 0:
+            eff_old = candidate_old
+            if "\r" not in new_text:
+                eff_new = new_text.replace("\n", "\r\n")
+    if matches != 1:
+        return None, matches
+    return text.replace(eff_old, eff_new, 1), 1
+
+
 def write_verified_sources(edits, verify_revision):
     """Stage a batch under the same per-file locks used by patch and fix."""
     write_workspace_operations(

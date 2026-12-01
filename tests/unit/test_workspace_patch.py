@@ -596,3 +596,36 @@ def test_workspace_patch_supports_symbol_old_new_and_symbol_hunks(toolchain, tmp
         'edits': [{'path': 'src/keep.wysna', 'symbol': 'bump_a', 'old_text': 'x + 1', 'new_text': 'x + 5'}],
     })
     assert not failed and mcp_prev['status'] == 'ok', mcp_prev
+
+
+def test_surgical_patch_tolerates_lf_snippets_against_crlf_files(toolchain, tmp_path):
+    target = tmp_path / 'crlf.wysna'
+    initial = (
+        'pub fn calc(x: int) -> int {\r\n'
+        '    let y = x + 1\r\n'
+        '    return y\r\n'
+        '}\r\n'
+    )
+    target.write_bytes(initial.encode('utf-8'))
+
+    cli_res = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'calc',
+        '--old', '    let y = x + 1\n',
+        '--new', '    let y = x + 2\n',
+        '--apply', '--output-format=json-v1',
+    )
+    assert cli_res.returncode == 0, cli_res.stderr + cli_res.stdout
+    after_cli = target.read_bytes().decode('utf-8')
+    assert '    let y = x + 2\r\n' in after_cli
+
+    failed, mcp_res = _call_mcp(toolchain, tmp_path, 'wysna_patch', {
+        'path': 'crlf.wysna',
+        'symbol': 'calc',
+        'old_text': '    let y = x + 2\n',
+        'new_text': '    let y = x + 3\n',
+        'apply': True,
+    })
+    assert not failed and mcp_res['status'] == 'ok', mcp_res
+    after_mcp = target.read_bytes().decode('utf-8')
+    assert '    let y = x + 3\r\n' in after_mcp

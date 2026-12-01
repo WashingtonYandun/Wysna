@@ -12,7 +12,7 @@ from error.Error import WysnaError
 from project.Architecture import check_architecture
 from project.Resolver import ProjectResolver, _IGNORED_DIRECTORY_NAMES
 from project.Testing import _snapshot_digest, build_test_plan, project_revision, project_source_snapshot
-from tooling.SourceWrite import write_workspace_operations
+from tooling.SourceWrite import replace_unique_snippet, write_workspace_operations
 from tooling.ToolResult import tool_result
 
 
@@ -50,13 +50,13 @@ def _apply_hunks(name, path, original_bytes, hunks):
         if not isinstance(old_text, str) or not isinstance(new_text, str) or not old_text:
             raise WysnaError(f"Hunk #{idx} requires non-empty string 'old_text' and string 'new_text'",
                              file=str(path), code='W5002', stage='patch')
-        matches = text.count(old_text)
-        if matches != 1:
+        updated_text, matches = replace_unique_snippet(text, old_text, new_text)
+        if updated_text is None:
             raise WysnaError(
                 f"Hunk #{idx} matched {matches} times in '{name}' (expected 1)",
                 file=str(path), code='W5002', stage='patch',
             )
-        text = text.replace(old_text, new_text, 1)
+        text = updated_text
     return text.encode('utf-8')
 
 

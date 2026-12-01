@@ -103,12 +103,11 @@ fn wpatch_apply_hunks(rel: str, before_src: str, hunks_val: LspJson, json_mode: 
         if ov.kind != "str" or nv.kind != "str" or ov.str_val == "" {
             proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk requires non-empty old_text and string new_text: " + rel)
         }
-        let hit = tool_find_nth_match(cur, ov.str_val)
-        if hit[0] != 1 {
-            proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + str(hit[0]) + " times in '" + rel + "' (expected 1)")
+        let patched = tool_surgical_replace_unique(cur, ov.str_val, nv.str_val)
+        if patched[0] != "1" {
+            proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + patched[1] + " times in '" + rel + "' (expected 1)")
         }
-        let pos = hit[1]
-        cur = slice(cur, 0, pos) + nv.str_val + slice(cur, pos + len(ov.str_val), len(cur))
+        cur = patched[1]
     }
     return cur
 }
@@ -163,13 +162,11 @@ fn wpatch_apply_symbol_replace(rel: str, abs_p: str, before_src: str, sym_name: 
     let mut sym_b: list[int] = []
     for i in bounds[0]..bounds[1] { sym_b.append(orig_bytes[i]) }
     let sym_src = tool_utf8_bytes_to_str(sym_b)
-    let hit = tool_find_nth_match(sym_src, old_text)
-    if hit[0] != 1 {
-        proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + str(hit[0]) + " times in '" + rel + ":" + sym_name + "' (expected 1)")
+    let patched = tool_surgical_replace_unique(sym_src, old_text, new_text)
+    if patched[0] != "1" {
+        proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + patched[1] + " times in '" + rel + ":" + sym_name + "' (expected 1)")
     }
-    let pos = hit[1]
-    let patched_sym = slice(sym_src, 0, pos) + new_text + slice(sym_src, pos + len(old_text), len(sym_src))
-    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], patched_sym)
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], patched[1])
 }
 
 fn wpatch_live_revision(state: ProjectLockState, m: ProjectManifest, sdk_sha: str) -> str {

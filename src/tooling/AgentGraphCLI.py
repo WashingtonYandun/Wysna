@@ -18,7 +18,7 @@ from compiler.SemanticGraph import (
     query_semantic_graph,
 )
 from error.Error import WysnaError
-from tooling.SourceWrite import read_source_snapshot, write_verified_source
+from tooling.SourceWrite import read_source_snapshot, replace_unique_snippet, write_verified_source
 from tooling.ToolResult import diagnostic_from_error, diagnostic_record, tool_result, write_tool_result
 
 
@@ -708,15 +708,14 @@ def patch_source(
     if surgical:
         assert old_text is not None and new_text is not None
         symbol_text = raw_bytes[start_b:end_b].decode('utf-8')
-        matches = symbol_text.count(old_text)
-        if matches != 1:
+        clean_rep, matches = replace_unique_snippet(symbol_text, old_text, new_text)
+        if clean_rep is None:
             raise WysnaError(
                 f"Patch target matched {matches} times inside symbol '{symbol}' (expected 1)",
                 file=str(target_path),
                 code='W5002',
                 stage='patch',
             )
-        clean_rep = symbol_text.replace(old_text, new_text, 1)
     else:
         assert replacement is not None
         if not replacement.strip():
