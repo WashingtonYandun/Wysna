@@ -26,22 +26,51 @@
       ]
     },
     "strings": {
-      "name": "string.quoted.double.wysna",
-      "begin": "\"",
-      "end": "\"",
       "patterns": [
         {
-          "name": "constant.character.escape.unicode.wysna",
-          "match": "\\\\u\\{[0-9a-fA-F]{1,6}\\}"
+          "name": "string.quoted.triple.wysna",
+          "begin": "(f)?\"\"\"",
+          "beginCaptures": {
+            "1": { "name": "storage.type.string.wysna" }
+          },
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.unicode.wysna",
+              "match": "\\\\u\\{[0-9a-fA-F]{1,6}\\}"
+            },
+            {
+              "name": "constant.character.escape.wysna",
+              "match": "\\\\[nrt\\\\\"0]"
+            }
+          ]
         },
         {
-          "name": "constant.character.escape.wysna",
-          "match": "\\\\[nrt\\\\\"0]"
+          "name": "string.quoted.double.wysna",
+          "begin": "(f)?\"",
+          "beginCaptures": {
+            "1": { "name": "storage.type.string.wysna" }
+          },
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.unicode.wysna",
+              "match": "\\\\u\\{[0-9a-fA-F]{1,6}\\}"
+            },
+            {
+              "name": "constant.character.escape.wysna",
+              "match": "\\\\[nrt\\\\\"0]"
+            }
+          ]
         }
       ]
     },
     "declarations": {
       "patterns": [
+        {
+          "name": "entity.other.attribute-name.wysna",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        },
         {
           "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
@@ -62,11 +91,11 @@
       "patterns": [
         {
           "name": "keyword.control.wysna",
-          "match": "\\b(if|elif|else|for|while|in|match|return|break|continue)\\b"
+          "match": "\\b(if|elif|else|for|while|in|match|return|break|continue|try|spawn)\\b"
         },
         {
           "name": "keyword.declaration.wysna",
-          "match": "\\b(fn|let|mut|struct|enum|import|class|interface|extends|implements|public|private|new|pub|extern)\\b"
+          "match": "\\b(fn|let|mut|struct|enum|import|from|use|as|class|interface|extends|implements|public|private|new|pub|extern|async|await|requires|ensures)\\b"
         },
         {
           "name": "variable.language.wysna",
@@ -74,11 +103,11 @@
         },
         {
           "name": "keyword.operator.logical.wysna",
-          "match": "\\b(and|or|not)\\b"
+          "match": "\\b(and|or|not|is)\\b"
         },
         {
           "name": "constant.language.wysna",
-          "match": "\\b(true|false|none)\\b"
+          "match": "\\b(true|false|None)\\b"
         }
       ]
     },
@@ -86,7 +115,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.wysna",
-          "match": "\\b(int|float|bool|str|unit|list|dict|tuple|IoError)\\b"
+          "match": "\\b(int|float|bool|str|u8|unit|opaque|list|dict|tuple|Weak|Channel|Task|Result|IoError)\\b"
         }
       ]
     },
@@ -94,7 +123,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.wysna",
-          "match": "\\b(print|len|enumerate|dict_items|ord|chr|slice|bytes|args|read_file|write_file|weak|upgrade)\\b(?=\\s*\\()"
+          "match": "\\b(print|eprint|len|enumerate|dict_items|ord|chr|slice|bytes|args|env|unix_time|exit|join_strings|int|float|str|u8|read_file|write_file|weak|upgrade|channel|Some|Ok|Err|contract_assert)\\b(?=\\s*\\()"
         }
       ]
     },

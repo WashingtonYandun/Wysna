@@ -412,6 +412,7 @@ static int sdk_parse(SdkOptions* options, int argc, char** argv) {
     }
     int compiles = strcmp(options->command, "build") == 0 || strcmp(options->command, "run") == 0 || strcmp(options->command, "test") == 0;
     int allows_sandbox = strcmp(options->command, "build") == 0 || strcmp(options->command, "run") == 0 || strcmp(options->command, "emit-c") == 0;
+    int allows_cap_policy = allows_sandbox || strcmp(options->command, "check") == 0;
     if (!compiles && (options->include_count || options->link_count || options->library_count || options->library_dir_count || options->profile_set)) {
         return sdk_parse_fail(options, "--profile and native link flags require build, run, or test");
     }
@@ -424,8 +425,11 @@ static int sdk_parse(SdkOptions* options, int argc, char** argv) {
         options->sandbox = 1;
         options->deny_caps = "network,processes,process-control,native-ffi";
     }
+    if (options->sandbox && !allows_sandbox) {
+        return sdk_parse_fail(options, "--sandbox requires build, run, or emit-c");
+    }
     if (options->sandbox || options->allow_caps || options->deny_caps) {
-        if (!allows_sandbox) return sdk_parse_fail(options, "--sandbox/--allow/--deny requires build, run, or emit-c");
+        if (!allows_cap_policy) return sdk_parse_fail(options, "--allow/--deny requires build, run, emit-c, or check");
         if (options->include_count || options->link_count || options->library_count || options->library_dir_count) {
             return sdk_parse_fail(options, "--sandbox/--allow/--deny cannot be combined with native link options");
         }
@@ -850,8 +854,8 @@ static int sdk_compile_source(SdkInvocation* invocation, const SdkOptions* optio
         engine_arguments[engine_count++] = invocation->scratch;
     }
     engine_arguments[engine_count++] = command_mode;
-    if (strcmp(command_mode, "--emit-c-mir") == 0) {
-        if (options->sandbox) engine_arguments[engine_count++] = "--sandbox";
+    if (strcmp(command_mode, "--emit-c-mir") == 0 || strcmp(command_mode, "--check-mir") == 0) {
+        if (strcmp(command_mode, "--emit-c-mir") == 0 && options->sandbox) engine_arguments[engine_count++] = "--sandbox";
         if (options->allow_caps) {
             engine_arguments[engine_count++] = "--allow";
             engine_arguments[engine_count++] = options->allow_caps;
@@ -860,7 +864,7 @@ static int sdk_compile_source(SdkInvocation* invocation, const SdkOptions* optio
             engine_arguments[engine_count++] = "--deny";
             engine_arguments[engine_count++] = options->deny_caps;
         }
-        if (options->json_v1 || options->project_json_v1) {
+        if (strcmp(command_mode, "--emit-c-mir") == 0 && (options->json_v1 || options->project_json_v1)) {
             engine_arguments[engine_count++] = "--output-format=json-v1";
         }
     }

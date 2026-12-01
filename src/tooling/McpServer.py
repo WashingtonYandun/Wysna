@@ -37,7 +37,12 @@ TOOLS = [
     {"name": "wysna_check",
      "description": "Type-check Wysna code. Returns every independent error with byte spans, "
                     "expected/found facts and candidate fixes (wysna.tool-result/1).",
-     "inputSchema": {"type": "object", "properties": dict(_SOURCE_OR_PATH)}},
+     "inputSchema": {"type": "object", "properties": {
+         **_SOURCE_OR_PATH,
+         "allow_capabilities": {"type": "array", "items": {"type": "string"},
+                                "description": "Optional allowlist of modeled capability names."},
+         "deny_capabilities": {"type": "array", "items": {"type": "string"},
+                               "description": "Optional denylist of modeled capability names."}}}},
     {"name": "wysna_fix",
      "description": "Compute (and optionally apply) machine-applicable fixes for diagnostics. "
                     "Returns the corrected source and the diagnostics that remain.",
@@ -182,13 +187,13 @@ class McpServer:
         finally:
             self.service.remove_overlay(self._inline_path)
 
-    def _diagnostics_envelope(self, command, error, path, source):
+    def _diagnostics_envelope(self, command, error, path, source, *, safety_facts=None):
         sources = {path: source, os.path.abspath(path): source, os.path.realpath(path): source}
         sources.update(self.service.source_texts())
         cache = {}
         items = getattr(error, "diagnostics", None) or [error]
         records = [diagnostic_from_error(item, sources, span_cache=cache) for item in items]
-        return tool_result(command, "diagnostic_error", 1, diagnostics=records)
+        return tool_result(command, "diagnostic_error", 1, diagnostics=records, safety_facts=safety_facts)
 
     # -- tools ------------------------------------------------------------
     def _json_cli(self, argv):
@@ -199,20 +204,48 @@ class McpServer:
             raise ToolError(f"tool produced no JSON (exit {code}): {(err or out)[:500]}")
 
     def tool_wysna_check(self, arguments):
+        from tooling.CapabilityPolicy import enforce_resolved_capability_policy
+        from tooling.SafetyFacts import (
+            collect_safety_facts,
+            parse_mcp_capability_policy,
+            unchecked_safety_facts,
+        )
+        try:
+            policy = parse_mcp_capability_policy(arguments)
+        except ValueError as error:
+            raise ToolError(str(error))
         with self._resolve_source(arguments) as (path, source):
             try:
                 parsed = self.service.parse(source, path, recover=True)
                 checked = self.service.check_parsed(parsed)
             except WysnaError as error:
-                return self._diagnostics_envelope("check", error, path, source)
+                return self._diagnostics_envelope(
+                    "check", error, path, source,
+                    safety_facts=unchecked_safety_facts(policy=policy),
+                )
             warnings = self.service.lint_warnings(checked, path)
+            arc_cycles = sum(1 for w in warnings if getattr(w, "code", "") == "W6002")
+            facts = collect_safety_facts(
+                self.service, checked, arc_cycles=arc_cycles, policy=policy,
+            )
+            if policy is not None:
+                _, untrusted = self.service.explain_with_foreign_bindings(checked)
+                report = self.service.explain(checked)
+                try:
+                    enforce_resolved_capability_policy(
+                        report, policy[0], policy[1], path, untrusted_bindings=untrusted,
+                    )
+                except WysnaError as error:
+                    return self._diagnostics_envelope(
+                        "check", error, path, source, safety_facts=facts,
+                    )
             sources = {path: source, **self.service.source_texts()}
             cache = {}
             records = [
                 diagnostic_from_error(w, sources, span_cache=cache)
                 for w in warnings
             ]
-            return tool_result("check", "ok", 0, diagnostics=records)
+            return tool_result("check", "ok", 0, diagnostics=records, safety_facts=facts)
 
     def tool_wysna_fmt(self, arguments):
         with self._resolve_source(arguments) as (path, source):

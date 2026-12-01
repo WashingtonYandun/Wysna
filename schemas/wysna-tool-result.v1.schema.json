@@ -50,6 +50,7 @@
       "items": { "type": "object" }
     },
     "telemetry": { "type": ["object", "null"] },
+    "safety_facts": { "oneOf": [{ "$ref": "#/$defs/SafetyFacts" }, { "type": "null" }] },
     "result": {
       "properties": {
         "architecture": { "$ref": "#/$defs/ArchitectureReport" }
@@ -559,6 +560,41 @@
         },
         "plan_hash": { "$ref": "#/$defs/Sha256" },
         "written": { "type": "boolean" }
+      }
+    },
+    "SafetyFactsPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "capabilities", "passed", "violations"],
+      "properties": {
+        "mode": { "enum": ["allow", "deny"] },
+        "capabilities": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "passed": { "type": ["boolean", "null"] },
+        "violations": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "SafetyFacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "memory_model",
+        "checked",
+        "capabilities",
+        "untrusted_externs",
+        "arc_cycles",
+        "contracts",
+        "policy"
+      ],
+      "properties": {
+        "schema_version": { "const": "wysna.safety-facts/1" },
+        "memory_model": { "const": "arc+cow" },
+        "checked": { "type": "boolean" },
+        "capabilities": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "untrusted_externs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "arc_cycles": { "type": "integer", "minimum": 0 },
+        "contracts": { "type": "integer", "minimum": 0 },
+        "policy": { "oneOf": [{ "$ref": "#/$defs/SafetyFactsPolicy" }, { "type": "null" }] }
       }
     }
   }

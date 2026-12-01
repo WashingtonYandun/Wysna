@@ -407,16 +407,13 @@ fn sandbox_caps_for_symbol(name: str) -> list[str] {
     return []
 }
 
-fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list: list[str]) -> str {
-    let mut untrusted: list[str] = []
-    for ext in module.externs {
-        if not sandbox_is_trusted_host_extern(ext.native) {
-            untrusted.append(ext.native)
-        }
-    }
-    if len(untrusted) > 0 {
-        report_error(file, "W5006", 1, 1, "Capability policy cannot allow untrusted foreign declarations: " + join_strings(tool_sort_strings(untrusted), ", "))
-    }
+struct SafetyModuleFacts {
+    capabilities: list[str],
+    untrusted_externs: list[str],
+    contracts: int,
+}
+
+fn sandbox_reachable_capabilities(module: MirModule) -> list[str] {
     let mut reachable: list[str] = []
     let mut queue: list[str] = []
     let mut has_entry = false
@@ -466,8 +463,15 @@ fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list:
             for op in blk.operations {
                 if op.opcode == "runtime" or op.opcode == "foreign" or op.opcode == "call" {
                     let mut sym_name = op.name
+                    let mut is_extern = false
                     for ext in module.externs {
-                        if ext.name == op.name { sym_name = ext.native }
+                        if ext.name == op.name {
+                            sym_name = ext.native
+                            is_extern = true
+                        }
+                    }
+                    if is_extern and not sandbox_is_trusted_host_extern(sym_name) {
+                        if not tool_str_contains(observed, "native-ffi") { observed.append("native-ffi") }
                     }
                     let sym_caps = sandbox_caps_for_symbol(sym_name)
                     for cap in sym_caps {
@@ -477,6 +481,62 @@ fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list:
             }
         }
     }
+    return tool_sort_strings(observed)
+}
+
+fn sandbox_analyze_module(checked: CheckedProgram, module: MirModule) -> SafetyModuleFacts {
+    let mut untrusted: list[str] = []
+    for sig in checked.signatures {
+        if sig.foreign and not sandbox_is_trusted_host_extern(sig.native) {
+            if not tool_str_contains(untrusted, sig.declaration_name) {
+                untrusted.append(sig.declaration_name)
+            }
+        }
+    }
+    let mut contract_keys: list[str] = []
+    for func in module.functions {
+        for blk in func.blocks {
+            for op in blk.operations {
+                if op.opcode == "runtime" and op.name == "wysna_builtin_contract_assert_at" {
+                    let key = module_normalize(op.source.file) + ":" + str(op.source.line) + ":" + str(op.source.col)
+                    if not tool_str_contains(contract_keys, key) {
+                        contract_keys.append(key)
+                    }
+                }
+            }
+        }
+    }
+    return SafetyModuleFacts {
+        capabilities: sandbox_reachable_capabilities(module),
+        untrusted_externs: tool_sort_strings(untrusted),
+        contracts: len(contract_keys),
+    }
+}
+
+fn sandbox_policy_violations(facts: SafetyModuleFacts, mode: str, cap_list: list[str]) -> list[str] {
+    if len(facts.untrusted_externs) > 0 { return ["native-ffi"] }
+    let mut rejected: list[str] = []
+    for cap in facts.capabilities {
+        if mode == "deny" {
+            if tool_str_contains(cap_list, cap) { rejected.append(cap) }
+        } else {
+            if not tool_str_contains(cap_list, cap) { rejected.append(cap) }
+        }
+    }
+    return tool_sort_strings(rejected)
+}
+
+fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list: list[str]) -> str {
+    let mut untrusted: list[str] = []
+    for ext in module.externs {
+        if not sandbox_is_trusted_host_extern(ext.native) {
+            untrusted.append(ext.native)
+        }
+    }
+    if len(untrusted) > 0 {
+        report_error(file, "W5006", 1, 1, "Capability policy cannot allow untrusted foreign declarations: " + join_strings(tool_sort_strings(untrusted), ", "))
+    }
+    let observed = sandbox_reachable_capabilities(module)
     let mut rejected: list[str] = []
     for cap in observed {
         if mode == "deny" {

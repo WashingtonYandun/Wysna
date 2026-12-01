@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 
-.PHONY: all test check selfhost install uninstall clean
+.PHONY: all test check selfhost demo install uninstall clean
 
 all: selfhost test
 
@@ -15,6 +15,9 @@ selfhost:
 	@mkdir -p .wysna_cache
 	./wysna build --engine=compiler selfhost/compiler.wysna -o .wysna_cache/wysna_selfhost
 	@echo "[OK] Native self-hosted compiler binary ready at .wysna_cache/wysna_selfhost"
+
+demo:
+	./tools/demo_audit_ops.sh
 
 install:
 	./tools/install_dev.sh "$(BINDIR)"

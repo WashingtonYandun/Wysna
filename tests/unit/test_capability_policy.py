@@ -153,8 +153,14 @@ class CapabilityPolicyTests(unittest.TestCase):
                 [sys.executable, str(ROOT / 'main.py'), 'check', '--deny=stdio', str(source)],
                 cwd=directory, capture_output=True, text=True, timeout=120,
             )
-            self.assertEqual(checked.returncode, 2, checked.stderr)
-            self.assertIn('only by interpreted run', checked.stderr)
+            self.assertEqual(checked.returncode, 1, checked.stderr)
+            self.assertIn('W5006', checked.stderr)
+            fmt_rejected = subprocess.run(
+                [sys.executable, str(ROOT / 'main.py'), 'fmt', '--deny=stdio', str(source)],
+                cwd=directory, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(fmt_rejected.returncode, 2, fmt_rejected.stderr)
+            self.assertIn('only by interpreted run and check', fmt_rejected.stderr)
             for option in ('--backend=c99', '--engine=compiler'):
                 selected = invoke(directory, source, '--deny=stdio', option)
                 self.assertEqual(selected.returncode, 2, (option, selected.stderr))
