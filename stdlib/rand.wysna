@@ -1,0 +1,167 @@
+import "std/crypto"
+
+pub struct RandError { message: str }
+
+let HEX_CHARS: str = "0123456789abcdef"
+
+fn normalize_mod(value: int, modulus: int) -> int {
+    let rem = value % modulus
+    if rem < 0 { return rem + modulus }
+    return rem
+}
+
+fn byte_to_hex(value: int) -> str {
+    let b = normalize_mod(value, 256)
+    return HEX_CHARS[b / 16] + HEX_CHARS[b % 16]
+}
+
+fn lcg_step1(s: int) -> int { return (s * 40014) % 2147483563 }
+fn lcg_step2(s: int) -> int { return (s * 40692) % 2147483399 }
+
+# Deterministic seeded PRNG using L'Ecuyer combined LCG (intermediate products < 9e13 << 2^63).
+pub class Rng {
+    priv s1: int
+    priv s2: int
+
+    pub fn init(seed: int) {
+        let mut a = normalize_mod(seed, 2147483562) + 1
+        let mut b = normalize_mod((seed / 2147483562) + 123456789, 2147483398) + 1
+        a = lcg_step1(lcg_step1(a))
+        b = lcg_step2(lcg_step2(b))
+        this.s1 = a
+        this.s2 = b
+    }
+
+    priv fn step31() -> int {
+        this.s1 = lcg_step1(this.s1)
+        this.s2 = lcg_step2(this.s2)
+        let mut z = this.s1 - this.s2
+        if z < 0 { z = z + 2147483562 }
+        return z
+    }
+
+    pub fn next_int() -> int {
+        let hi = this.step31()
+        let lo = this.step31() % 1073741824
+        return (hi * 1073741824) + lo
+    }
+
+    pub fn int_range(min_inclusive: int, max_exclusive: int) -> int ! RandError {
+        if max_exclusive <= min_inclusive {
+            return Err(RandError { message: "max_exclusive must be greater than min_inclusive" })
+        }
+        let span = max_exclusive - min_inclusive
+        if span <= 0 {
+            return Err(RandError { message: "integer range exceeds positive int64 span" })
+        }
+        let raw = this.next_int()
+        return min_inclusive + (raw % span)
+    }
+
+    pub fn float01() -> float {
+        return float(this.step31()) / 2147483562.0
+    }
+
+    pub fn bool_next() -> bool {
+        return (this.step31() % 2) == 1
+    }
+
+    pub fn bytes(count: int) -> list[int] ! RandError {
+        if count < 0 {
+            return Err(RandError { message: "byte count must be non-negative" })
+        }
+        let mut out: list[int] = []
+        for _i in 0..count {
+            out.append(this.step31() % 256)
+        }
+        return out
+    }
+
+    pub fn choice[T](items: list[T]) -> T ! RandError {
+        if len(items) == 0 {
+            return Err(RandError { message: "cannot choose from an empty list" })
+        }
+        let idx = this.int_range(0, len(items))?
+        return items[idx]
+    }
+
+    pub fn shuffle[T](items: list[T]) -> list[T] {
+        let mut copy: list[T] = []
+        for item in items {
+            copy.append(item)
+        }
+        let n = len(copy)
+        if n <= 1 { return copy }
+        let mut i = n - 1
+        while i > 0 {
+            let j = this.step31() % (i + 1)
+            let tmp = copy[i]
+            copy[i] = copy[j]
+            copy[j] = tmp
+            i = i - 1
+        }
+        return copy
+    }
+}
+
+pub fn rng(seed: int) -> Rng {
+    return Rng(seed)
+}
+
+pub fn secure_bytes(count: int) -> list[int] ! RandError {
+    if count < 0 {
+        return Err(RandError { message: "byte count must be non-negative" })
+    }
+    if count == 0 {
+        let empty: list[int] = []
+        return empty
+    }
+    let buf = crypto.random_bytes(count) else error {
+        return Err(RandError { message: error.message })
+    }
+    let mut out: list[int] = []
+    for i in 0..buf.size() {
+        let val = buf.get(i) else error {
+            buf.close()
+            return Err(RandError { message: "failed reading random buffer byte" })
+        }
+        out.append(val)
+    }
+    buf.close()
+    return out
+}
+
+pub fn secure_int_range(min_inclusive: int, max_exclusive: int) -> int ! RandError {
+    if max_exclusive <= min_inclusive {
+        return Err(RandError { message: "max_exclusive must be greater than min_inclusive" })
+    }
+    let span = max_exclusive - min_inclusive
+    if span <= 0 {
+        return Err(RandError { message: "integer range exceeds positive int64 span" })
+    }
+    let raw = secure_bytes(8)?
+    let mut acc = 0
+    for i in 0..7 {
+        acc = (acc * 256) + raw[i]
+    }
+    acc = (acc * 32) + (raw[7] % 32)
+    return min_inclusive + (acc % span)
+}
+
+pub fn uuid_v4() -> str ! RandError {
+    let raw = secure_bytes(16)?
+    let mut b: list[int] = []
+    for i in 0..16 {
+        b.append(raw[i])
+    }
+    b[6] = (b[6] % 16) + 64
+    b[8] = (b[8] % 64) + 128
+    let mut parts: list[str] = []
+    for i in 0..16 {
+        if i == 4 or i == 6 or i == 8 or i == 10 {
+            parts.append("-")
+        }
+        parts.append(byte_to_hex(b[i]))
+    }
+    return join_strings(parts, "")
+}

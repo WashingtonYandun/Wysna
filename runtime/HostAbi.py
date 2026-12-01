@@ -1543,6 +1543,86 @@ def project_file_sha256(path_handle, output_handle):
         return failure(error)
 
 
+def _math_unary(fn):
+    def wrapper(x):
+        import math
+        try:
+            return float(fn(x))
+        except ValueError:
+            return float('nan')
+        except OverflowError:
+            return float('inf')
+    return wrapper
+
+
+def _math_log(fn):
+    def wrapper(x):
+        import math
+        if x == 0.0:
+            return float('-inf')
+        try:
+            return float(fn(x))
+        except ValueError:
+            return float('nan')
+    return wrapper
+
+
+def _math_floor(x):
+    import math
+    return float(x) if (math.isnan(x) or math.isinf(x)) else float(math.floor(x))
+
+
+def _math_ceil(x):
+    import math
+    return float(x) if (math.isnan(x) or math.isinf(x)) else float(math.ceil(x))
+
+
+def _math_round(x):
+    import math
+    if math.isnan(x) or math.isinf(x) or x == 0.0:
+        return float(x)
+    return float(math.floor(x + 0.5) if x >= 0.0 else math.ceil(x - 0.5))
+
+
+def _math_trunc(x):
+    import math
+    return float(x) if (math.isnan(x) or math.isinf(x)) else float(math.trunc(x))
+
+
+def _math_pow(x, y):
+    import math
+    if x == 0.0 and y < 0.0:
+        return float('inf')
+    try:
+        return float(math.pow(x, y))
+    except ValueError:
+        return float('nan')
+    except OverflowError:
+        return float('inf')
+
+
+def _math_fmod(x, y):
+    import math
+    if math.isnan(x) or math.isnan(y) or math.isinf(x) or y == 0.0:
+        return float('nan')
+    return float(math.fmod(x, y))
+
+
+def _math_is_nan(x):
+    import math
+    return 1 if math.isnan(x) else 0
+
+
+def _math_is_inf(x):
+    import math
+    return 1 if math.isinf(x) else 0
+
+
+def _math_is_finite(x):
+    import math
+    return 1 if math.isfinite(x) else 0
+
+
 FUNCTIONS = {
     'wysna_host_monotonic_ms': monotonic_ms,
     'wysna_host_wall_ms': wall_ms,
@@ -1593,4 +1673,27 @@ FUNCTIONS = {
     'wysna_host_crypto_constant_time_compare': crypto_constant_time_compare,
     'wysna_host_crypto_chacha20_poly1305_seal': crypto_chacha20_poly1305_seal,
     'wysna_host_crypto_chacha20_poly1305_open': crypto_chacha20_poly1305_open,
+    'wysna_host_math_sqrt': _math_unary(__import__('math').sqrt),
+    'wysna_host_math_sin': _math_unary(__import__('math').sin),
+    'wysna_host_math_cos': _math_unary(__import__('math').cos),
+    'wysna_host_math_tan': _math_unary(__import__('math').tan),
+    'wysna_host_math_asin': _math_unary(__import__('math').asin),
+    'wysna_host_math_acos': _math_unary(__import__('math').acos),
+    'wysna_host_math_atan': _math_unary(__import__('math').atan),
+    'wysna_host_math_floor': _math_floor,
+    'wysna_host_math_ceil': _math_ceil,
+    'wysna_host_math_round': _math_round,
+    'wysna_host_math_trunc': _math_trunc,
+    'wysna_host_math_fabs': _math_unary(__import__('math').fabs),
+    'wysna_host_math_log': _math_log(__import__('math').log),
+    'wysna_host_math_log2': _math_log(__import__('math').log2),
+    'wysna_host_math_log10': _math_log(__import__('math').log10),
+    'wysna_host_math_exp': _math_unary(__import__('math').exp),
+    'wysna_host_math_pow': _math_pow,
+    'wysna_host_math_atan2': lambda x, y: float(__import__('math').atan2(x, y)),
+    'wysna_host_math_hypot': lambda x, y: float(__import__('math').hypot(x, y)),
+    'wysna_host_math_fmod': _math_fmod,
+    'wysna_host_math_is_nan': _math_is_nan,
+    'wysna_host_math_is_inf': _math_is_inf,
+    'wysna_host_math_is_finite': _math_is_finite,
 }

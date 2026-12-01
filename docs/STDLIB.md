@@ -26,6 +26,17 @@ Wysna distributes modules under `std/` imported via canonical paths such as `imp
   - `fs.mkdir(path) -> unit ! FsError`: create a directory.
   - `fs.remove(path) -> unit ! FsError`: remove a file.
   - `fs.rename(old_path, new_path) -> unit ! FsError`: rename or move a path.
+- `std/math`: C99 IEEE-754 mathematical constants and functions with zero host capabilities.
+  - Constants & special values: `PI`, `E`, `TAU`, `INF`, `NAN`, `math.inf() -> float`, `math.nan() -> float`.
+  - Floating-point & integer helpers: `math.sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `hypot`, `fmod`, `floor`, `ceil`, `round`, `trunc`, `abs`, `abs_int`, `min`, `max`, `min_int`, `max_int`, `clamp`, `clamp_int`, `log`, `log2`, `log10`, `exp`, `is_nan`, `is_inf`, `is_finite`, `to_radians`, `to_degrees`.
+- `std/encoding`: pure Wysna Base64, Base64URL, Hex, and RFC 3986 percent-encoding codecs returning `EncodingError`.
+  - `encoding.base64_encode(data: list[int]) -> str` / `base64_encode_str(text: str) -> str` / `base64_decode(encoded: str) -> list[int] ! EncodingError` / `base64_decode_str(encoded: str) -> str ! EncodingError`.
+  - `encoding.base64url_encode(data: list[int]) -> str` / `base64url_encode_str(text: str) -> str` / `base64url_decode(encoded: str) -> list[int] ! EncodingError` / `base64url_decode_str(encoded: str) -> str ! EncodingError`.
+  - `encoding.hex_encode(data: list[int]) -> str` / `hex_encode_str(text: str) -> str` / `hex_decode(encoded: str) -> list[int] ! EncodingError` / `hex_decode_str(encoded: str) -> str ! EncodingError`.
+  - `encoding.url_encode(text: str) -> str` / `url_decode(encoded: str) -> str ! EncodingError`.
+- `std/rand`: deterministic seeded PRNG (`Rng`) and OS CSPRNG utilities returning `RandError`.
+  - `rand.rng(seed: int) -> Rng`: construct deterministic generator with `next_int()`, `int_range(min, max) -> int ! RandError`, `float01() -> float`, `bool_next() -> bool`, `bytes(count) -> list[int] ! RandError`, `choice[T](items) -> T ! RandError`, and `shuffle[T](items) -> list[T]`.
+  - `rand.secure_bytes(count) -> list[int] ! RandError`, `rand.secure_int_range(min, max) -> int ! RandError`, `rand.uuid_v4() -> str ! RandError`.
 - `std/parse`: recoverable numeric parsing returning `Result` with `ParseError`.
   - `parse.parse_int(text) -> int ! ParseError`: parse 64-bit signed integer with whitespace trimming, optional sign, and overflow checks.
   - `parse.parse_float(text) -> float ! ParseError`: parse IEEE-754 64-bit float with fractional and exponent support.

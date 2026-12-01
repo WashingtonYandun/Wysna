@@ -596,6 +596,29 @@ extern int64_t wysna_host_crypto_random_bytes(void* output_handle, int64_t count
 extern int64_t wysna_host_crypto_constant_time_compare(void* a_handle, void* b_handle);
 extern int64_t wysna_host_crypto_chacha20_poly1305_seal(void* key_handle, void* nonce_handle, void* aad_handle, void* plain_handle, void* output_handle);
 extern int64_t wysna_host_crypto_chacha20_poly1305_open(void* key_handle, void* nonce_handle, void* aad_handle, void* sealed_handle, void* output_handle);
+extern double wysna_host_math_sqrt(double x);
+extern double wysna_host_math_sin(double x);
+extern double wysna_host_math_cos(double x);
+extern double wysna_host_math_tan(double x);
+extern double wysna_host_math_asin(double x);
+extern double wysna_host_math_acos(double x);
+extern double wysna_host_math_atan(double x);
+extern double wysna_host_math_floor(double x);
+extern double wysna_host_math_ceil(double x);
+extern double wysna_host_math_round(double x);
+extern double wysna_host_math_trunc(double x);
+extern double wysna_host_math_fabs(double x);
+extern double wysna_host_math_log(double x);
+extern double wysna_host_math_log2(double x);
+extern double wysna_host_math_log10(double x);
+extern double wysna_host_math_exp(double x);
+extern double wysna_host_math_pow(double x, double y);
+extern double wysna_host_math_atan2(double x, double y);
+extern double wysna_host_math_hypot(double x, double y);
+extern double wysna_host_math_fmod(double x, double y);
+extern int64_t wysna_host_math_is_nan(double x);
+extern int64_t wysna_host_math_is_inf(double x);
+extern int64_t wysna_host_math_is_finite(double x);
 
 #if !defined(__wasi__)
 extern void wysna_host_process_request_cancel(WysnaProcessCancellation* cancellation, int signal);
