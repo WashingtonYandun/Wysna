@@ -62,7 +62,10 @@
     "tests/regressions/invalid/inherited_field_type.wysna": "regressions",
     "tests/stdlib/time_env_io.wysna": "stdlib",
     "tests/stdlib/crypto_aead.wysna": "stdlib",
-    "tests/stdlib/text_unicode.wysna": "stdlib"
+    "tests/stdlib/text_unicode.wysna": "stdlib",
+    "tests/stdlib/math_encoding_rand.wysna": "stdlib",
+    "tests/stdlib/collections_cli_text_path.wysna": "stdlib",
+    "tests/stdlib/regex.wysna": "stdlib"
   },
   "support_files": {
     "examples/http_json_client.wysna": "Configurable HTTP example; its transport contract runs against loopback fixtures in tests/unit/test_http_client.py",

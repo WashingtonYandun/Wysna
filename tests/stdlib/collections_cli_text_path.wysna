@@ -1,0 +1,49 @@
+import "std/collections" as col
+import "std/cli" as cli
+import "std/text" as text
+import "std/path" as path
+
+# Path extensions
+print(path.is_abs("/usr/bin"), path.is_abs("rel/file.txt"))
+print(path.normalize("a/b/../c//./file.txt"), path.normalize("/x/y/../z/"))
+print(path.stem("/dir/archive.tar.gz"), path.with_ext("/dir/file.txt", "md"))
+
+# Text extensions
+print(text.split_whitespace("  one\t\ntwo   three "))
+print(text.strip_prefix("wysna_fn", "wysna_"), text.strip_suffix("main.wysna", ".wysna"))
+print(text.pad_right("hi", 5, "."), text.replace_first("a-b-a", "a", "Z"))
+print(text.rfind("ababa", "ba") else { -1 }, text.rfind("abc", "z") == None, text.count("ababa", "aba"))
+
+# Collections: sets & combinators
+let sa = col.str_set_from(["b", "a", "b"])
+let sb = col.str_set_from(["b", "c"])
+print(sa.size(), sa.contains("a"), sa.remove("a"), sa.to_list())
+let sc = col.str_set_from(["b", "a"]).union(sb)
+print(sc.to_list(), col.str_set_from(["a", "b"]).intersection(sb).to_list(), col.str_set_from(["a", "b"]).difference(sb).to_list())
+
+let ia = col.int_set_from([3, 1, 2, 1])
+let ib = col.int_set_from([2, 4])
+print(ia.size(), ia.to_list(), ia.intersection(ib).to_list())
+
+print(col.chunk[int]([1, 2, 3, 4, 5], 2))
+print(col.zip[int, str]([1, 2, 3], ["x", "y"]))
+print(col.flatten[int]([[1, 2], [], [3]]))
+print(col.take[int]([10, 20, 30], 2), col.drop[int]([10, 20, 30], 2))
+print(col.unique_str(["x", "y", "x", "z"]))
+let freq = col.frequencies(["go", "wysna", "go"])
+print(freq.get("go") else { 0 }, freq.get("wysna") else { 0 })
+
+# CLI parser
+let p = cli.parser("tool", "Demo tool")
+p.subcommand("build", "Build project")
+p.flag("verbose", "v", "Verbose logs")
+p.option("out", "o", "a.out", false, "Output file")
+let parsed = p.parse(["build", "-v", "--out=app.bin", "src/main.wysna"]) else err {
+    cli.ParsedArgs { command: "ERR", flags: {}, values: {}, positionals: [] }
+}
+print(parsed.command, parsed.flags.get("verbose") else { false }, parsed.values.get("out") else { "" }, parsed.positionals)
+let bad_cli = match p.parse(["--unknown"]) {
+    Ok(_) => "ok",
+    Err(e) => e.message + ":" + e.flag,
+}
+print(bad_cli)

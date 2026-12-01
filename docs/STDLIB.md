@@ -24,8 +24,24 @@ Wysna distributes modules under `std/` imported via canonical paths such as `imp
   - `fs.list_dir(path) -> list[str] ! FsError`: return direct child entry names sorted lexicographically (excluding `.` and `..`).
   - `fs.size(path) -> int ! FsError`: get file size in bytes.
   - `fs.mkdir(path) -> unit ! FsError`: create a directory.
+  - `fs.mkdir_all(path) -> unit ! FsError`: recursively create missing directories.
+  - `fs.copy(src, dst) -> int ! FsError`: copy file contents cleanly via buffered reads/writes, returning bytes copied.
+  - `fs.temp_dir() -> str`: resolve host temporary directory (`TMPDIR`, `TEMP`, `TMP`, or `"/tmp"`).
+  - `fs.walk_dir(path) -> list[str] ! FsError`: sorted recursive traversal of directory entries.
+  - `fs.read_lines(path) -> list[str] ! FsError`: read UTF-8 file and split lines cleanly.
   - `fs.remove(path) -> unit ! FsError`: remove a file.
   - `fs.rename(old_path, new_path) -> unit ! FsError`: rename or move a path.
+- `std/math`: C99 IEEE-754 mathematical constants and functions with zero host capabilities.
+  - Constants & special values: `PI`, `E`, `TAU`, `INF`, `NAN`, `math.inf() -> float`, `math.nan() -> float`.
+  - Floating-point & integer helpers: `math.sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `hypot`, `fmod`, `floor`, `ceil`, `round`, `trunc`, `abs`, `abs_int`, `min`, `max`, `min_int`, `max_int`, `clamp`, `clamp_int`, `log`, `log2`, `log10`, `exp`, `is_nan`, `is_inf`, `is_finite`, `to_radians`, `to_degrees`.
+- `std/encoding`: pure Wysna Base64, Base64URL, Hex, and RFC 3986 percent-encoding codecs returning `EncodingError`.
+  - `encoding.base64_encode(data: list[int]) -> str` / `base64_encode_str(text: str) -> str` / `base64_decode(encoded: str) -> list[int] ! EncodingError` / `base64_decode_str(encoded: str) -> str ! EncodingError`.
+  - `encoding.base64url_encode(data: list[int]) -> str` / `base64url_encode_str(text: str) -> str` / `base64url_decode(encoded: str) -> list[int] ! EncodingError` / `base64url_decode_str(encoded: str) -> str ! EncodingError`.
+  - `encoding.hex_encode(data: list[int]) -> str` / `hex_encode_str(text: str) -> str` / `hex_decode(encoded: str) -> list[int] ! EncodingError` / `hex_decode_str(encoded: str) -> str ! EncodingError`.
+  - `encoding.url_encode(text: str) -> str` / `url_decode(encoded: str) -> str ! EncodingError`.
+- `std/rand`: deterministic seeded PRNG (`Rng`) and OS CSPRNG utilities returning `RandError`.
+  - `rand.rng(seed: int) -> Rng`: construct deterministic generator with `next_int()`, `int_range(min, max) -> int ! RandError`, `float01() -> float`, `bool_next() -> bool`, `bytes(count) -> list[int] ! RandError`, `choice[T](items) -> T ! RandError`, and `shuffle[T](items) -> list[T]`.
+  - `rand.secure_bytes(count) -> list[int] ! RandError`, `rand.secure_int_range(min, max) -> int ! RandError`, `rand.uuid_v4() -> str ! RandError`.
 - `std/parse`: recoverable numeric parsing returning `Result` with `ParseError`.
   - `parse.parse_int(text) -> int ! ParseError`: parse 64-bit signed integer with whitespace trimming, optional sign, and overflow checks.
   - `parse.parse_float(text) -> float ! ParseError`: parse IEEE-754 64-bit float with fractional and exponent support.
@@ -44,6 +60,11 @@ Wysna distributes modules under `std/` imported via canonical paths such as `imp
 - `std/text`: string manipulation, Unicode normalization, and query operations.
   - `text.join(parts, separator) -> str`: join string list with separator.
   - `text.pad_left(text, width, fill) -> str`: pad text on the left with fill character.
+  - `text.pad_right(text, width, fill) -> str`: pad text on the right with fill string.
+  - `text.split_whitespace(text) -> list[str]`: split on ASCII whitespace runs, omitting empty items.
+  - `text.strip_prefix(text, prefix) -> str` / `strip_suffix(text, suffix) -> str`: remove matching prefix or suffix.
+  - `text.replace_first(text, target, replacement) -> str`: replace only the first occurrence.
+  - `text.rfind(haystack, needle) -> int?` / `text.count(haystack, needle) -> int`: search from the end or count non-overlapping matches.
   - `text.lines(text) -> list[str]`: split text by LF or CRLF lines.
   - `text.starts_with(text, prefix) -> bool`: check prefix.
   - `text.ends_with(text, suffix) -> bool`: check suffix.
@@ -59,10 +80,20 @@ Wysna distributes modules under `std/` imported via canonical paths such as `imp
   - `text.repeat(text, count) -> str`: repeat text count times.
   - `text.normalize_nfc(text) -> str` / `normalize_nfd(text) -> str` / `canonical_equal(a, b) -> bool`: UAX #15 canonical Unicode normalization (Unicode 16.0.0) and canonical equivalence checking.
 - `std/path`: file path utilities.
+  - `path.is_abs(path) -> bool` / `path.is_absolute(path) -> bool`: check whether path is absolute.
   - `path.join(base, child) -> str`: join paths with directory separator `/`.
+  - `path.normalize(path) -> str`: normalize separators and collapse `.` / `..` segments cleanly.
   - `path.basename(path) -> str`: extract filename component.
   - `path.dirname(path) -> str`: extract directory component.
   - `path.ext(path) -> str`: extract file extension including leading `.`, or `""` for dotfiles/extensionless paths.
+  - `path.stem(path) -> str` / `path.with_ext(path, new_ext) -> str`: extract filename without extension or replace extension.
+- `std/collections`: hash-backed sets and generic sequence combinators.
+  - `StrSet` (`str_set`, `str_set_from`) & `IntSet` (`int_set`, `int_set_from`): `add`, `remove`, `contains`, `size`, `is_empty`, `clear`, `to_list`, `union`, `intersection`, `difference`.
+  - Combinators: `collections.chunk[T]`, `zip[A, B]`, `flatten[T]`, `take[T]`, `drop[T]`, `unique[T]`, `unique_str`, `unique_int`, `frequencies`, `frequencies_int`.
+- `std/cli`: declarative command-line argument, option, and subcommand parser.
+  - `cli.parser(name, description) -> Parser`: configure `.flag(name, short, help)`, `.option(name, short, default_value, required, help)`, `.subcommand(name, help)`, `.parse(argv) -> ParsedArgs ! CliError`, `.help_text() -> str`.
+- `std/regex`: pure Wysna linear-time Thompson NFA regular expression engine returning `RegexError`.
+  - `regex.compile(pattern) -> Regex ! RegexError`, `is_match`, `find`, `find_all`, `replace`, `replace_all`, `split`, `escape`. Supports literals, `.`, `^`, `$`, `[a-z]`, `[^...]`, `\d`/`\w`/`\s`, `*`, `+`, `?`, `|`, and `(...)` with zero backtracking ReDoS risk.
 - `std/csv`: pure Wysna RFC 4180 CSV parser and serializer.
   - `csv.parse(source) -> list[list[str]] ! CsvError`: parse CSV text supporting quoted fields, `""` escapes, and embedded newlines.
   - `csv.parse_records(source) -> list[dict[str, str]] ! CsvError`: parse rows keyed by header column names, returning `CsvError` on column count mismatches.

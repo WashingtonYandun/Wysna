@@ -1,6 +1,9 @@
 import "std/algorithms"
 import "std/buffer"
 import "std/bytes" as utf8
+import "std/files" as files
+import "std/path" as path_util
+import "std/text" as text_util
 extern "C" fn wysna_host_fs(first: opaque, second: opaque, operation: int) -> int
 extern "C" fn wysna_host_project_entries(path: opaque, output: opaque) -> int
 extern "C" fn wysna_host_last_error() -> int
@@ -69,4 +72,142 @@ pub fn list_dir(path: str) -> list[str] ! FsError {
     }
     output.close()
     return algorithms.sort[str](names, |left: str, right: str| { string_less(left, right) })
+}
+
+pub fn mkdir_all(dir_path: str) -> unit ! FsError {
+    if dir_path == "" {
+        return Err(FsError { operation: "mkdir_all", path: dir_path, code: 22, domain: 1 })
+    }
+    if is_dir(dir_path)? { return }
+    if exists(dir_path)? {
+        return Err(FsError { operation: "mkdir_all", path: dir_path, code: 17, domain: 1 })
+    }
+    let norm = path_util.normalize(dir_path)
+    let mut prefix = ""
+    let mut idx = 0
+    if len(norm) >= 3 and norm[1] == ":" and norm[2] == "/" {
+        prefix = slice(norm, 0, 3)
+        idx = 3
+    } elif len(norm) > 0 and norm[0] == "/" {
+        prefix = "/"
+        idx = 1
+    }
+    let rest = slice(norm, idx, len(norm))
+    if rest == "" { return }
+    let parts = text_util.split(rest, "/")
+    let mut current = prefix
+    for part in parts {
+        if part == "" or part == "." { continue }
+        if current == "" or current == "/" or (len(current) == 3 and current[1] == ":" and current[2] == "/") {
+            current = current + part
+        } else {
+            current = current + "/" + part
+        }
+        if is_dir(current)? { continue }
+        if exists(current)? {
+            return Err(FsError { operation: "mkdir_all", path: current, code: 17, domain: 1 })
+        }
+        mkdir(current)?
+    }
+}
+
+pub fn copy(src: str, dst: str) -> int ! FsError {
+    if is_dir(src)? {
+        return Err(FsError { operation: "copy", path: src, code: 21, domain: 1 })
+    }
+    let src_file = files.open(src, 0) else error {
+        return Err(FsError { operation: "copy", path: error.path, code: error.code, domain: error.domain })
+    }
+    let dst_file = files.open(dst, 1) else error {
+        let _closed = src_file.close()
+        return Err(FsError { operation: "copy", path: error.path, code: error.code, domain: error.domain })
+    }
+    let mut total = 0
+    while true {
+        let chunk = src_file.read(65536) else error {
+            let _cs = src_file.close()
+            let _cd = dst_file.close()
+            return Err(FsError { operation: "copy", path: error.path, code: error.code, domain: error.domain })
+        }
+        let n = chunk.size()
+        if n == 0 {
+            chunk.close()
+            break
+        }
+        dst_file.write(chunk) else error {
+            chunk.close()
+            let _cs = src_file.close()
+            let _cd = dst_file.close()
+            return Err(FsError { operation: "copy", path: error.path, code: error.code, domain: error.domain })
+        }
+        chunk.close()
+        total = total + n
+    }
+    let _cs = src_file.close()
+    if dst_file.close() != 0 {
+        return Err(FsError { operation: "copy", path: dst, code: 5, domain: 1 })
+    }
+    return total
+}
+
+pub fn temp_dir() -> str {
+    let candidates = ["TMPDIR", "TEMP", "TMP"]
+    for key in candidates {
+        match env(key) {
+            Some(raw) => {
+                if raw != "" {
+                    let norm = path_util.normalize(raw)
+                    if len(norm) > 1 and norm[len(norm) - 1] == "/" {
+                        return slice(norm, 0, len(norm) - 1)
+                    }
+                    return norm
+                }
+            },
+            None => {},
+        }
+    }
+    return "/tmp"
+}
+
+pub fn walk_dir(dir_path: str) -> list[str] ! FsError {
+    let entries = list_dir(dir_path)?
+    let mut out: list[str] = []
+    for entry in entries {
+        let child = path_util.join(dir_path, entry)
+        out.append(child)
+        if is_dir(child)? {
+            let nested = walk_dir(child)?
+            for sub in nested {
+                out.append(sub)
+            }
+        }
+    }
+    return out
+}
+
+pub fn read_lines(file_path: str) -> list[str] ! FsError {
+    let handle = files.open(file_path, 0) else error {
+        return Err(FsError { operation: "read_lines", path: error.path, code: error.code, domain: error.domain })
+    }
+    let mut octets: list[int] = []
+    while true {
+        let chunk = handle.read(65536) else error {
+            let _closed = handle.close()
+            return Err(FsError { operation: "read_lines", path: error.path, code: error.code, domain: error.domain })
+        }
+        let n = chunk.size()
+        if n == 0 {
+            chunk.close()
+            break
+        }
+        for i in 0..n {
+            octets.append(chunk.get(i) else err { 0 })
+        }
+        chunk.close()
+    }
+    let _closed = handle.close()
+    let content = utf8.decode(octets) else error {
+        return Err(FsError { operation: "read_lines", path: file_path, code: 22, domain: 1 })
+    }
+    return text_util.lines(content)
 }

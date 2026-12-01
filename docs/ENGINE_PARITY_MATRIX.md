@@ -30,9 +30,9 @@ code coverage.
 | **`compound_match_patterns`** | 3 | ✅ 3/3 | ✅ 3/3 | ✅ 3/3 | ✅ 3/3 | Declared supported |
 | **`error_unions`** | 8 | ✅ 8/8 | ✅ 8/8 | ✅ 8/8 | ✅ 8/8 | Declared supported |
 | **`functions`** | 5 | ✅ 5/5 | ✅ 5/5 | ✅ 5/5 | ✅ 5/5 | Declared supported |
-| **`stdlib`** | 6 | ✅ 6/6 | ✅ 6/6 | ✅ 6/6 | ✅ 6/6 | Declared supported |
+| **`stdlib`** | 9 | ✅ 9/9 | ✅ 9/9 | ✅ 9/9 | ✅ 9/9 | Declared supported |
 | **`regressions`** | 13 | ✅ 13/13 | ✅ 13/13 | ✅ 13/13 | ✅ 13/13 | Declared supported |
-| **Total Verified** | **217** | **217/217 (100.0%)** | **217/217 (100.0%)** | **217/217 (100.0%)** | **217/217 (100.0%)** | _measured_ |
+| **Total Verified** | **220** | **220/220 (100.0%)** | **220/220 (100.0%)** | **220/220 (100.0%)** | **220/220 (100.0%)** | _measured_ |
 
 <!-- GENERATED TABLE END -->
 
