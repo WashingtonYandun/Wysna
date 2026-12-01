@@ -88,24 +88,6 @@ fn wpatch_ensure_parents(root: str, rel: str) -> bool {
     return true
 }
 
-fn wpatch_find_nth_match(hay: str, needle: str) -> list[int] {
-    if needle == "" or len(needle) > len(hay) { return [0, -1] }
-    let mut count = 0
-    let mut first_idx = -1
-    let limit = len(hay) - len(needle) + 1
-    let mut i = 0
-    while i < limit {
-        if slice(hay, i, i + len(needle)) == needle {
-            count = count + 1
-            if first_idx < 0 { first_idx = i }
-            i = i + len(needle)
-        } else {
-            i = i + 1
-        }
-    }
-    return [count, first_idx]
-}
-
 fn wpatch_apply_hunks(rel: str, before_src: str, hunks_val: LspJson, json_mode: bool) -> str {
     if hunks_val.kind != "array" or len(hunks_val.items) == 0 {
         proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace edit 'hunks' must be a non-empty array: " + rel)
@@ -121,17 +103,16 @@ fn wpatch_apply_hunks(rel: str, before_src: str, hunks_val: LspJson, json_mode: 
         if ov.kind != "str" or nv.kind != "str" or ov.str_val == "" {
             proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk requires non-empty old_text and string new_text: " + rel)
         }
-        let hit = wpatch_find_nth_match(cur, ov.str_val)
-        if hit[0] != 1 {
-            proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + str(hit[0]) + " times in '" + rel + "' (expected 1)")
+        let patched = tool_surgical_replace_unique(cur, ov.str_val, nv.str_val)
+        if patched[0] != "1" {
+            proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + patched[1] + " times in '" + rel + "' (expected 1)")
         }
-        let pos = hit[1]
-        cur = slice(cur, 0, pos) + nv.str_val + slice(cur, pos + len(ov.str_val), len(cur))
+        cur = patched[1]
     }
     return cur
 }
 
-fn wpatch_apply_symbol_edit(abs_p: str, before_src: str, sym_name: str, replacement: str, json_mode: bool) -> str {
+fn wpatch_resolve_symbol_bounds(abs_p: str, before_src: str, sym_name: str, json_mode: bool) -> list[int] {
     if sym_name == "" {
         proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace symbol edit requires non-empty symbol")
     }
@@ -145,11 +126,47 @@ fn wpatch_apply_symbol_edit(abs_p: str, before_src: str, sym_name: str, replacem
     if n.start_byte < 0 or n.end_byte < n.start_byte or n.end_byte > len(orig_bytes) {
         proj_emit_error_and_exit("patch", json_mode, "W5004", "Invalid symbol byte range for patch: " + sym_name)
     }
+    return [n.start_byte, n.end_byte]
+}
+
+fn wpatch_splice_bytes(before_src: str, start_b: int, end_b: int, replacement: str) -> str {
+    let orig_bytes = bytes(before_src)
     let mut prefix_b: list[int] = []
-    for i in 0..n.start_byte { prefix_b.append(orig_bytes[i]) }
+    for i in 0..start_b { prefix_b.append(orig_bytes[i]) }
     let mut suffix_b: list[int] = []
-    for i in n.end_byte..len(orig_bytes) { suffix_b.append(orig_bytes[i]) }
+    for i in end_b..len(orig_bytes) { suffix_b.append(orig_bytes[i]) }
     return tool_utf8_bytes_to_str(prefix_b) + replacement + tool_utf8_bytes_to_str(suffix_b)
+}
+
+fn wpatch_apply_symbol_edit(abs_p: str, before_src: str, sym_name: str, replacement: str, json_mode: bool) -> str {
+    let bounds = wpatch_resolve_symbol_bounds(abs_p, before_src, sym_name, json_mode)
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], replacement)
+}
+
+fn wpatch_apply_symbol_hunks(rel: str, abs_p: str, before_src: str, sym_name: str, hunks_val: LspJson, json_mode: bool) -> str {
+    let bounds = wpatch_resolve_symbol_bounds(abs_p, before_src, sym_name, json_mode)
+    let orig_bytes = bytes(before_src)
+    let mut sym_b: list[int] = []
+    for i in bounds[0]..bounds[1] { sym_b.append(orig_bytes[i]) }
+    let sym_src = tool_utf8_bytes_to_str(sym_b)
+    let patched_sym = wpatch_apply_hunks(rel + ":" + sym_name, sym_src, hunks_val, json_mode)
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], patched_sym)
+}
+
+fn wpatch_apply_symbol_replace(rel: str, abs_p: str, before_src: str, sym_name: str, old_text: str, new_text: str, json_mode: bool) -> str {
+    if old_text == "" {
+        proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace surgical symbol edit requires non-empty old_text: " + rel)
+    }
+    let bounds = wpatch_resolve_symbol_bounds(abs_p, before_src, sym_name, json_mode)
+    let orig_bytes = bytes(before_src)
+    let mut sym_b: list[int] = []
+    for i in bounds[0]..bounds[1] { sym_b.append(orig_bytes[i]) }
+    let sym_src = tool_utf8_bytes_to_str(sym_b)
+    let patched = tool_surgical_replace_unique(sym_src, old_text, new_text)
+    if patched[0] != "1" {
+        proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + patched[1] + " times in '" + rel + ":" + sym_name + "' (expected 1)")
+    }
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], patched[1])
 }
 
 fn wpatch_live_revision(state: ProjectLockState, m: ProjectManifest, sdk_sha: str) -> str {
@@ -439,6 +456,8 @@ fn proj_handle_workspace_patch(manifest_arg: str, edits_file: str, expected_hash
         let has_src = lsp_json_has(item, "source")
         let has_sym = lsp_json_has(item, "symbol")
         let has_rep = lsp_json_has(item, "replacement")
+        let has_old = lsp_json_has(item, "old_text")
+        let has_new = lsp_json_has(item, "new_text")
         let has_hunks = lsp_json_has(item, "hunks")
 
         let mut snap_idx = -1
@@ -522,6 +541,20 @@ fn proj_handle_workspace_patch(manifest_arg: str, edits_file: str, expected_hash
                 proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace symbol edit requires string symbol and replacement")
             }
             after_src = wpatch_apply_symbol_edit(abs_p, before_src, sym_v.str_val, rep_v.str_val, json_mode)
+        } elif len(item.keys) == 4 and has_sym and has_old and has_new {
+            let sym_v = lsp_json_get(item, "symbol")
+            let old_v = lsp_json_get(item, "old_text")
+            let new_v = lsp_json_get(item, "new_text")
+            if sym_v.kind != "str" or old_v.kind != "str" or new_v.kind != "str" {
+                proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace surgical symbol edit requires string symbol, old_text, and new_text")
+            }
+            after_src = wpatch_apply_symbol_replace(rel, abs_p, before_src, sym_v.str_val, old_v.str_val, new_v.str_val, json_mode)
+        } elif len(item.keys) == 3 and has_sym and has_hunks {
+            let sym_v = lsp_json_get(item, "symbol")
+            if sym_v.kind != "str" {
+                proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace symbol hunks edit requires string symbol")
+            }
+            after_src = wpatch_apply_symbol_hunks(rel, abs_p, before_src, sym_v.str_val, lsp_json_get(item, "hunks"), json_mode)
         } elif len(item.keys) == 2 and has_hunks {
             after_src = wpatch_apply_hunks(rel, before_src, lsp_json_get(item, "hunks"), json_mode)
         } else {

@@ -18,7 +18,7 @@ from compiler.SemanticGraph import (
     query_semantic_graph,
 )
 from error.Error import WysnaError
-from tooling.SourceWrite import read_source_snapshot, write_verified_source
+from tooling.SourceWrite import read_source_snapshot, replace_unique_snippet, write_verified_source
 from tooling.ToolResult import diagnostic_from_error, diagnostic_record, tool_result, write_tool_result
 
 
@@ -639,14 +639,31 @@ def run_inspect_command(argv) -> int:
 def patch_source(
     path: str,
     symbol: str,
-    replacement: str,
+    replacement: str | None = None,
     *,
+    old_text: str | None = None,
+    new_text: str | None = None,
     expect_graph_hash: str | None = None,
     apply: bool = False,
     service: CompilerService | None = None,
     before_write_hook=None,
 ) -> dict:
-    """Semantically replace one declaration in memory, check it, and optionally write to disk."""
+    """Semantically replace or surgically edit one declaration in memory, check it, and optionally write to disk."""
+    surgical = old_text is not None or new_text is not None
+    if replacement is not None and surgical:
+        raise ValueError('Provide either replacement or old_text/new_text, not both')
+    if not surgical and replacement is None:
+        raise ValueError('Patch requires either replacement or both old_text and new_text')
+    if surgical and (old_text is None or new_text is None):
+        raise ValueError('Surgical symbol patch requires both old_text and new_text')
+    if surgical and (not isinstance(old_text, str) or not old_text or not isinstance(new_text, str)):
+        raise WysnaError(
+            "Surgical symbol patch requires non-empty string 'old_text' and string 'new_text'",
+            file=str(path),
+            code='W5002',
+            stage='patch',
+        )
+
     target_path, original_text, before_sha256 = read_source_snapshot(path)
     active_service = service or CompilerService()
 
@@ -685,12 +702,26 @@ def patch_source(
     if node['start_byte'] >= node['end_byte']:
         raise WysnaError('Patch target has no editable declaration range',
                          file=str(target_path), code='W5002', stage='patch')
-    if not replacement.strip():
-        raise ValueError('Replacement code must not be empty')
 
     raw_bytes = original_text.encode('utf-8')
     start_b, end_b = node['start_byte'], node['end_byte']
-    clean_rep = replacement.rstrip('\n')
+    if surgical:
+        assert old_text is not None and new_text is not None
+        symbol_text = raw_bytes[start_b:end_b].decode('utf-8')
+        clean_rep, matches = replace_unique_snippet(symbol_text, old_text, new_text)
+        if clean_rep is None:
+            raise WysnaError(
+                f"Patch target matched {matches} times inside symbol '{symbol}' (expected 1)",
+                file=str(target_path),
+                code='W5002',
+                stage='patch',
+            )
+    else:
+        assert replacement is not None
+        if not replacement.strip():
+            raise ValueError('Replacement code must not be empty')
+        clean_rep = replacement.rstrip('\n')
+
     patched_bytes = raw_bytes[:start_b] + clean_rep.encode('utf-8') + raw_bytes[end_b:]
     patched_text = patched_bytes.decode('utf-8')
 
@@ -736,6 +767,10 @@ def run_patch_command(argv) -> int:
     parser.add_argument('--symbol', help='Target declaration name or ID (e.g. draw or MyClass.draw)')
     parser.add_argument('--with', dest='replacement_inline', help='Replacement Wysna declaration text')
     parser.add_argument('--with-file', dest='replacement_file', type=Path, help='File containing replacement code')
+    parser.add_argument('--old', dest='old_inline', help='Exact text snippet inside target symbol to replace')
+    parser.add_argument('--new', dest='new_inline', help='Replacement text for --old (empty string allowed)')
+    parser.add_argument('--old-file', dest='old_file', type=Path, help='File containing exact snippet to replace')
+    parser.add_argument('--new-file', dest='new_file', type=Path, help='File containing replacement text for --old')
     parser.add_argument('--expect-graph-hash', help='Require matching graph hash before patching')
     parser.add_argument('--apply', action='store_true', help='Write patched file after typecheck passes')
     parser.add_argument('--manifest', type=Path)
@@ -749,9 +784,12 @@ def run_patch_command(argv) -> int:
     try:
         options = parser.parse_args(list(argv))
         json_output = options.output_format == 'json-v1'
+        has_any_surgical = any(
+            v is not None for v in (options.old_inline, options.old_file, options.new_inline, options.new_file)
+        )
+        has_any_with = options.replacement_inline is not None or options.replacement_file is not None
         if options.edits is not None:
-            if options.manifest is None or any((options.source, options.symbol, options.replacement_inline,
-                                                options.replacement_file, options.expect_graph_hash)):
+            if options.manifest is None or any((options.source, options.symbol, options.expect_graph_hash)) or has_any_with or has_any_surgical:
                 raise ValueError('Workspace patch requires --manifest and --edits, without single-source options')
             from tooling.WorkspacePatch import plan_workspace_patch, workspace_patch_envelope
             edits = json.loads(options.edits.read_text(encoding='utf-8'))
@@ -767,20 +805,46 @@ def run_patch_command(argv) -> int:
         if not options.source or not options.symbol or any((options.manifest, options.expect_plan_hash,
                                                              options.discover, options.frozen, options.test)):
             raise ValueError('Single-source patch requires SOURCE and --symbol')
-        if (options.replacement_inline is None) == (options.replacement_file is None):
-            raise ValueError('Provide exactly one of --with or --with-file')
-        replacement = (
-            options.replacement_file.read_bytes().decode('utf-8')
-            if options.replacement_file is not None
-            else options.replacement_inline
-        )
-        payload = patch_source(
-            options.source,
-            options.symbol,
-            replacement,
-            expect_graph_hash=options.expect_graph_hash,
-            apply=options.apply,
-        )
+        if has_any_with and has_any_surgical:
+            raise ValueError('Cannot combine --with/--with-file with --old/--new')
+        if has_any_surgical:
+            if (options.old_inline is None) == (options.old_file is None):
+                raise ValueError('Provide exactly one of --old or --old-file')
+            if (options.new_inline is None) == (options.new_file is None):
+                raise ValueError('Provide exactly one of --new or --new-file')
+            old_text = (
+                options.old_file.read_bytes().decode('utf-8')
+                if options.old_file is not None
+                else options.old_inline
+            )
+            new_text = (
+                options.new_file.read_bytes().decode('utf-8')
+                if options.new_file is not None
+                else options.new_inline
+            )
+            payload = patch_source(
+                options.source,
+                options.symbol,
+                old_text=old_text,
+                new_text=new_text,
+                expect_graph_hash=options.expect_graph_hash,
+                apply=options.apply,
+            )
+        else:
+            if (options.replacement_inline is None) == (options.replacement_file is None):
+                raise ValueError('Provide either --with/--with-file or --old/--new')
+            replacement = (
+                options.replacement_file.read_bytes().decode('utf-8')
+                if options.replacement_file is not None
+                else options.replacement_inline
+            )
+            payload = patch_source(
+                options.source,
+                options.symbol,
+                replacement,
+                expect_graph_hash=options.expect_graph_hash,
+                apply=options.apply,
+            )
         if json_output:
             result_body = {k: v for k, v in payload.items() if v is not None}
             envelope = tool_result('patch', 'ok', 0)

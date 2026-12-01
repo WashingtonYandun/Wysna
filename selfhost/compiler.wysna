@@ -15199,12 +15199,64 @@ fn tool_handle_inspect(args: list[str], json_mode: bool) -> unit {
     exit(0)
 }
 
+fn tool_find_nth_match(hay: str, needle: str) -> list[int] {
+    if needle == "" or len(needle) > len(hay) { return [0, -1] }
+    let mut count = 0
+    let mut first_idx = -1
+    let limit = len(hay) - len(needle) + 1
+    let mut i = 0
+    while i < limit {
+        if slice(hay, i, i + len(needle)) == needle {
+            count = count + 1
+            if first_idx < 0 { first_idx = i }
+            i = i + len(needle)
+        } else {
+            i = i + 1
+        }
+    }
+    return [count, first_idx]
+}
+
+fn tool_replace_lf_with_crlf(text: str) -> str {
+    let mut parts: list[str] = []
+    for i in 0..len(text) {
+        if text[i] == "\n" { parts.append("\r\n") } else { parts.append(text[i]) }
+    }
+    return join_strings(parts, "")
+}
+
+fn tool_surgical_replace_unique(hay: str, old_text: str, new_text: str) -> list[str] {
+    let mut eff_old = old_text
+    let mut eff_new = new_text
+    let mut hit = tool_find_nth_match(hay, eff_old)
+    if hit[0] == 0 and tool_find_nth_match(hay, "\r\n")[0] > 0 and tool_find_nth_match(old_text, "\r")[0] == 0 and tool_find_nth_match(old_text, "\n")[0] > 0 {
+        let candidate = tool_replace_lf_with_crlf(old_text)
+        let retry = tool_find_nth_match(hay, candidate)
+        if retry[0] > 0 {
+            eff_old = candidate
+            if tool_find_nth_match(new_text, "\r")[0] == 0 {
+                eff_new = tool_replace_lf_with_crlf(new_text)
+            }
+            hit = retry
+        }
+    }
+    if hit[0] != 1 { return ["0", str(hit[0])] }
+    let pos = hit[1]
+    return ["1", slice(hay, 0, pos) + eff_new + slice(hay, pos + len(eff_old), len(hay))]
+}
+
 fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     let mut file = ""
     let mut symbol = ""
     let mut replacement = ""
     let mut has_with = false
     let mut with_file = ""
+    let mut old_text = ""
+    let mut has_old = false
+    let mut old_file = ""
+    let mut new_text = ""
+    let mut has_new = false
+    let mut new_file = ""
     let mut expect_hash = ""
     let mut manifest = ""
     let mut edits_file = ""
@@ -15229,6 +15281,20 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
             i = i + 2
         } elif a == "--with-file" and i + 1 < len(args) {
             with_file = args[i + 1]
+            i = i + 2
+        } elif a == "--old" and i + 1 < len(args) {
+            old_text = args[i + 1]
+            has_old = true
+            i = i + 2
+        } elif a == "--old-file" and i + 1 < len(args) {
+            old_file = args[i + 1]
+            i = i + 2
+        } elif a == "--new" and i + 1 < len(args) {
+            new_text = args[i + 1]
+            has_new = true
+            i = i + 2
+        } elif a == "--new-file" and i + 1 < len(args) {
+            new_file = args[i + 1]
             i = i + 2
         } elif a == "--expect-graph-hash" and i + 1 < len(args) {
             expect_hash = args[i + 1]
@@ -15261,8 +15327,10 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
             report_error("<cli>", "W5002", 1, 1, "unknown option for patch: " + a)
         }
     }
+    let any_with = has_with or with_file != ""
+    let any_surgical = has_old or old_file != "" or has_new or new_file != ""
     if edits_file != "" {
-        if manifest == "" or file != "" or symbol != "" or has_with or with_file != "" or expect_hash != "" {
+        if manifest == "" or file != "" or symbol != "" or any_with or any_surgical or expect_hash != "" {
             report_error("<cli>", "W5002", 1, 1, "workspace patch requires --manifest and --edits without single-source options")
         }
         proj_handle_workspace_patch(manifest, edits_file, expect_plan_hash, apply, discover, frozen, test, json_mode)
@@ -15271,14 +15339,46 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     if file == "" or symbol == "" or manifest != "" or expect_plan_hash != "" or discover or frozen or test {
         report_error("<cli>", "W5002", 1, 1, "patch requires a file path and --symbol")
     }
-    if with_file != "" {
-        replacement = read_file(with_file) else err {
-            report_error(with_file, "W5003", 1, 1, "cannot read --with-file: " + with_file)
-            ""
-        }
-        has_with = true
+    if any_with and any_surgical {
+        report_error("<cli>", "W5002", 1, 1, "cannot combine --with/--with-file with --old/--new")
     }
-    if not has_with { report_error("<cli>", "W5002", 1, 1, "patch requires --with or --with-file") }
+    if any_surgical {
+        if has_old and old_file != "" {
+            report_error("<cli>", "W5002", 1, 1, "provide either --old or --old-file, not both")
+        }
+        if has_new and new_file != "" {
+            report_error("<cli>", "W5002", 1, 1, "provide either --new or --new-file, not both")
+        }
+        if old_file != "" {
+            old_text = read_file(old_file) else err {
+                report_error(old_file, "W5003", 1, 1, "cannot read --old-file: " + old_file)
+                ""
+            }
+            has_old = true
+        }
+        if new_file != "" {
+            new_text = read_file(new_file) else err {
+                report_error(new_file, "W5003", 1, 1, "cannot read --new-file: " + new_file)
+                ""
+            }
+            has_new = true
+        }
+        if not has_old or not has_new or old_text == "" {
+            report_error("<cli>", "W5002", 1, 1, "surgical patch requires non-empty --old/--old-file and --new/--new-file")
+        }
+    } else {
+        if with_file != "" {
+            if has_with {
+                report_error("<cli>", "W5002", 1, 1, "provide either --with or --with-file, not both")
+            }
+            replacement = read_file(with_file) else err {
+                report_error(with_file, "W5003", 1, 1, "cannot read --with-file: " + with_file)
+                ""
+            }
+            has_with = true
+        }
+        if not has_with { report_error("<cli>", "W5002", 1, 1, "patch requires --with/--with-file or --old/--new") }
+    }
     let loaded = module_read_text_or_overlay(file)
     if loaded[0] != "1" {
         report_error(file, "W5003", 1, 1, "cannot read input file: " + file)
@@ -15297,7 +15397,16 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     if target.start_char >= target.end_char {
         report_error(file, "W5002", 1, 1, "patch target has no editable declaration range")
     }
-    let candidate = slice(src, 0, target.start_char) + replacement + slice(src, target.end_char, len(src))
+    let mut final_rep = replacement
+    if any_surgical {
+        let sym_slice = slice(src, target.start_char, target.end_char)
+        let patched = tool_surgical_replace_unique(sym_slice, old_text, new_text)
+        if patched[0] != "1" {
+            report_error(file, "W5002", target.line, target.col, "Patch target matched " + patched[1] + " times inside symbol '" + symbol + "' (expected 1)")
+        }
+        final_rep = patched[1]
+    }
+    let candidate = slice(src, 0, target.start_char) + final_rep + slice(src, target.end_char, len(src))
     let canonical = module_canonical(file)
     let checked_after = check_source(candidate, canonical)
     mir_verify(mir_build(checked_after))
@@ -22495,24 +22604,6 @@ fn wpatch_ensure_parents(root: str, rel: str) -> bool {
     return true
 }
 
-fn wpatch_find_nth_match(hay: str, needle: str) -> list[int] {
-    if needle == "" or len(needle) > len(hay) { return [0, -1] }
-    let mut count = 0
-    let mut first_idx = -1
-    let limit = len(hay) - len(needle) + 1
-    let mut i = 0
-    while i < limit {
-        if slice(hay, i, i + len(needle)) == needle {
-            count = count + 1
-            if first_idx < 0 { first_idx = i }
-            i = i + len(needle)
-        } else {
-            i = i + 1
-        }
-    }
-    return [count, first_idx]
-}
-
 fn wpatch_apply_hunks(rel: str, before_src: str, hunks_val: LspJson, json_mode: bool) -> str {
     if hunks_val.kind != "array" or len(hunks_val.items) == 0 {
         proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace edit 'hunks' must be a non-empty array: " + rel)
@@ -22528,17 +22619,16 @@ fn wpatch_apply_hunks(rel: str, before_src: str, hunks_val: LspJson, json_mode: 
         if ov.kind != "str" or nv.kind != "str" or ov.str_val == "" {
             proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk requires non-empty old_text and string new_text: " + rel)
         }
-        let hit = wpatch_find_nth_match(cur, ov.str_val)
-        if hit[0] != 1 {
-            proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + str(hit[0]) + " times in '" + rel + "' (expected 1)")
+        let patched = tool_surgical_replace_unique(cur, ov.str_val, nv.str_val)
+        if patched[0] != "1" {
+            proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + patched[1] + " times in '" + rel + "' (expected 1)")
         }
-        let pos = hit[1]
-        cur = slice(cur, 0, pos) + nv.str_val + slice(cur, pos + len(ov.str_val), len(cur))
+        cur = patched[1]
     }
     return cur
 }
 
-fn wpatch_apply_symbol_edit(abs_p: str, before_src: str, sym_name: str, replacement: str, json_mode: bool) -> str {
+fn wpatch_resolve_symbol_bounds(abs_p: str, before_src: str, sym_name: str, json_mode: bool) -> list[int] {
     if sym_name == "" {
         proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace symbol edit requires non-empty symbol")
     }
@@ -22552,11 +22642,47 @@ fn wpatch_apply_symbol_edit(abs_p: str, before_src: str, sym_name: str, replacem
     if n.start_byte < 0 or n.end_byte < n.start_byte or n.end_byte > len(orig_bytes) {
         proj_emit_error_and_exit("patch", json_mode, "W5004", "Invalid symbol byte range for patch: " + sym_name)
     }
+    return [n.start_byte, n.end_byte]
+}
+
+fn wpatch_splice_bytes(before_src: str, start_b: int, end_b: int, replacement: str) -> str {
+    let orig_bytes = bytes(before_src)
     let mut prefix_b: list[int] = []
-    for i in 0..n.start_byte { prefix_b.append(orig_bytes[i]) }
+    for i in 0..start_b { prefix_b.append(orig_bytes[i]) }
     let mut suffix_b: list[int] = []
-    for i in n.end_byte..len(orig_bytes) { suffix_b.append(orig_bytes[i]) }
+    for i in end_b..len(orig_bytes) { suffix_b.append(orig_bytes[i]) }
     return tool_utf8_bytes_to_str(prefix_b) + replacement + tool_utf8_bytes_to_str(suffix_b)
+}
+
+fn wpatch_apply_symbol_edit(abs_p: str, before_src: str, sym_name: str, replacement: str, json_mode: bool) -> str {
+    let bounds = wpatch_resolve_symbol_bounds(abs_p, before_src, sym_name, json_mode)
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], replacement)
+}
+
+fn wpatch_apply_symbol_hunks(rel: str, abs_p: str, before_src: str, sym_name: str, hunks_val: LspJson, json_mode: bool) -> str {
+    let bounds = wpatch_resolve_symbol_bounds(abs_p, before_src, sym_name, json_mode)
+    let orig_bytes = bytes(before_src)
+    let mut sym_b: list[int] = []
+    for i in bounds[0]..bounds[1] { sym_b.append(orig_bytes[i]) }
+    let sym_src = tool_utf8_bytes_to_str(sym_b)
+    let patched_sym = wpatch_apply_hunks(rel + ":" + sym_name, sym_src, hunks_val, json_mode)
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], patched_sym)
+}
+
+fn wpatch_apply_symbol_replace(rel: str, abs_p: str, before_src: str, sym_name: str, old_text: str, new_text: str, json_mode: bool) -> str {
+    if old_text == "" {
+        proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace surgical symbol edit requires non-empty old_text: " + rel)
+    }
+    let bounds = wpatch_resolve_symbol_bounds(abs_p, before_src, sym_name, json_mode)
+    let orig_bytes = bytes(before_src)
+    let mut sym_b: list[int] = []
+    for i in bounds[0]..bounds[1] { sym_b.append(orig_bytes[i]) }
+    let sym_src = tool_utf8_bytes_to_str(sym_b)
+    let patched = tool_surgical_replace_unique(sym_src, old_text, new_text)
+    if patched[0] != "1" {
+        proj_emit_error_and_exit("patch", json_mode, "W5002", "Hunk matched " + patched[1] + " times in '" + rel + ":" + sym_name + "' (expected 1)")
+    }
+    return wpatch_splice_bytes(before_src, bounds[0], bounds[1], patched[1])
 }
 
 fn wpatch_live_revision(state: ProjectLockState, m: ProjectManifest, sdk_sha: str) -> str {
@@ -22846,6 +22972,8 @@ fn proj_handle_workspace_patch(manifest_arg: str, edits_file: str, expected_hash
         let has_src = lsp_json_has(item, "source")
         let has_sym = lsp_json_has(item, "symbol")
         let has_rep = lsp_json_has(item, "replacement")
+        let has_old = lsp_json_has(item, "old_text")
+        let has_new = lsp_json_has(item, "new_text")
         let has_hunks = lsp_json_has(item, "hunks")
 
         let mut snap_idx = -1
@@ -22929,6 +23057,20 @@ fn proj_handle_workspace_patch(manifest_arg: str, edits_file: str, expected_hash
                 proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace symbol edit requires string symbol and replacement")
             }
             after_src = wpatch_apply_symbol_edit(abs_p, before_src, sym_v.str_val, rep_v.str_val, json_mode)
+        } elif len(item.keys) == 4 and has_sym and has_old and has_new {
+            let sym_v = lsp_json_get(item, "symbol")
+            let old_v = lsp_json_get(item, "old_text")
+            let new_v = lsp_json_get(item, "new_text")
+            if sym_v.kind != "str" or old_v.kind != "str" or new_v.kind != "str" {
+                proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace surgical symbol edit requires string symbol, old_text, and new_text")
+            }
+            after_src = wpatch_apply_symbol_replace(rel, abs_p, before_src, sym_v.str_val, old_v.str_val, new_v.str_val, json_mode)
+        } elif len(item.keys) == 3 and has_sym and has_hunks {
+            let sym_v = lsp_json_get(item, "symbol")
+            if sym_v.kind != "str" {
+                proj_emit_error_and_exit("patch", json_mode, "W5002", "Workspace symbol hunks edit requires string symbol")
+            }
+            after_src = wpatch_apply_symbol_hunks(rel, abs_p, before_src, sym_v.str_val, lsp_json_get(item, "hunks"), json_mode)
         } elif len(item.keys) == 2 and has_hunks {
             after_src = wpatch_apply_hunks(rel, before_src, lsp_json_get(item, "hunks"), json_mode)
         } else {
@@ -25673,6 +25815,8 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
         if (lsp_json_has(arguments, "path") and lsp_json_get(arguments, "path").kind != "null") or
            (lsp_json_has(arguments, "symbol") and lsp_json_get(arguments, "symbol").kind != "null") or
            (lsp_json_has(arguments, "replacement") and lsp_json_get(arguments, "replacement").kind != "null") or
+           (lsp_json_has(arguments, "old_text") and lsp_json_get(arguments, "old_text").kind != "null") or
+           (lsp_json_has(arguments, "new_text") and lsp_json_get(arguments, "new_text").kind != "null") or
            (lsp_json_has(arguments, "expect_graph_hash") and lsp_json_get(arguments, "expect_graph_hash").kind != "null") {
             return mcp_tool_err("workspace 'wysna_patch' cannot combine single-symbol options with 'manifest'/'edits'")
         }
@@ -25702,8 +25846,24 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
     let path_v = lsp_json_get(arguments, "path")
     let sym_v = lsp_json_get(arguments, "symbol")
     let rep_v = lsp_json_get(arguments, "replacement")
-    if path_v.kind != "str" or path_v.str_val == "" or sym_v.kind != "str" or sym_v.str_val == "" or rep_v.kind != "str" or rep_v.str_val == "" {
-        return mcp_tool_err("'wysna_patch' requires 'path', 'symbol', and 'replacement'")
+    let old_v = lsp_json_get(arguments, "old_text")
+    let new_v = lsp_json_get(arguments, "new_text")
+    let has_rep = lsp_json_has(arguments, "replacement") and rep_v.kind != "null"
+    let has_old = lsp_json_has(arguments, "old_text") and old_v.kind != "null"
+    let has_new = lsp_json_has(arguments, "new_text") and new_v.kind != "null"
+    let has_surgical = has_old or has_new
+    if path_v.kind != "str" or path_v.str_val == "" or sym_v.kind != "str" or sym_v.str_val == "" {
+        return mcp_tool_err("'wysna_patch' requires 'path' and 'symbol'")
+    }
+    if has_rep and has_surgical {
+        return mcp_tool_err("'wysna_patch' cannot combine 'replacement' with 'old_text'/'new_text'")
+    }
+    if has_surgical {
+        if old_v.kind != "str" or old_v.str_val == "" or new_v.kind != "str" {
+            return mcp_tool_err("'wysna_patch' surgical mode requires non-empty string 'old_text' and string 'new_text'")
+        }
+    } elif not has_rep or rep_v.kind != "str" or rep_v.str_val == "" {
+        return mcp_tool_err("'wysna_patch' requires 'replacement' or ('old_text' and 'new_text')")
     }
     let confined = mcp_confine_path(state.root, path_v.str_val)
     if confined[0] != "1" { return mcp_tool_err(confined[1]) }
@@ -25711,11 +25871,33 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
     let _chk = read_file(resolved) else err {
         return mcp_tool_err("cannot read file: " + resolved)
     }
-    let tmp_rep = mcp_next_tmp(state, "wysna_mcp_rep", ".wysna")
-    write_file(tmp_rep, rep_v.str_val) else _err {
-        return mcp_tool_err("failed writing patch replacement temp file")
+    let mut tmp_rep = ""
+    let mut tmp_old = ""
+    let mut tmp_new = ""
+    let mut argv: list[str] = ["patch", resolved, "--symbol", sym_v.str_val]
+    if has_surgical {
+        tmp_old = mcp_next_tmp(state, "wysna_mcp_old", ".wysna")
+        write_file(tmp_old, old_v.str_val) else _err {
+            return mcp_tool_err("failed writing patch old_text temp file")
+        }
+        tmp_new = mcp_next_tmp(state, "wysna_mcp_new", ".wysna")
+        write_file(tmp_new, new_v.str_val) else _err {
+            lsp_remove_file(tmp_old)
+            return mcp_tool_err("failed writing patch new_text temp file")
+        }
+        argv.append("--old-file")
+        argv.append(tmp_old)
+        argv.append("--new-file")
+        argv.append(tmp_new)
+    } else {
+        tmp_rep = mcp_next_tmp(state, "wysna_mcp_rep", ".wysna")
+        write_file(tmp_rep, rep_v.str_val) else _err {
+            return mcp_tool_err("failed writing patch replacement temp file")
+        }
+        argv.append("--with-file")
+        argv.append(tmp_rep)
     }
-    let mut argv: list[str] = ["patch", resolved, "--symbol", sym_v.str_val, "--with-file", tmp_rep, "--output-format=json-v1"]
+    argv.append("--output-format=json-v1")
     let hash_v = lsp_json_get(arguments, "expect_graph_hash")
     if hash_v.kind == "str" and hash_v.str_val != "" {
         argv.append("--expect-graph-hash")
@@ -25723,7 +25905,9 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
     }
     if lsp_json_bool(arguments, "apply", false) { argv.append("--apply") }
     let sub = mcp_run_subcommand(state, argv)
-    lsp_remove_file(tmp_rep)
+    if tmp_rep != "" { lsp_remove_file(tmp_rep) }
+    if tmp_old != "" { lsp_remove_file(tmp_old) }
+    if tmp_new != "" { lsp_remove_file(tmp_new) }
     if sub[1] == "" { return mcp_tool_err("tool produced no JSON (exit " + sub[0] + ")") }
     return ["0", sub[1]]
 }
@@ -25792,7 +25976,7 @@ fn mcp_tools_list_json() -> str {
     ts.append("{\"name\":\"wysna_capabilities\",\"description\":\"Installed commands, targets and their capability contracts.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}")
     ts.append("{\"name\":\"wysna_graph\",\"description\":\"Compile-time semantic relationship graph (interfaces, classes, usages, calls, blast radius).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"manifest\":{\"type\":\"string\",\"description\":\"Project manifest for an impact or architecture role query.\"},\"role\":{\"type\":\"string\",\"description\":\"Configured architecture role.\"},\"target\":{\"type\":\"string\",\"description\":\"Optional project target for the role query.\"},\"symbol\":{\"type\":\"string\",\"description\":\"Optional symbol name or node ID filter.\"},\"relation\":{\"type\":\"string\",\"description\":\"Optional relation filter: implements|hierarchy|usages|callers|callees|impact.\"}}}}")
     ts.append("{\"name\":\"wysna_inspect\",\"description\":\"Surgical, token-efficient symbol source slice (single or batch), contract, effects, call resolution, and dependency signatures.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"symbol\":{\"type\":\"string\",\"description\":\"Symbol name to extract (omit for compact index).\"},\"span\":{\"type\":\"object\",\"description\":\"Read bounded context at a diagnostic span. Requires path and the original source hash.\",\"required\":[\"source_id\",\"source_sha256\",\"start_byte\",\"end_byte\"],\"properties\":{\"source_id\":{\"type\":\"string\"},\"source_sha256\":{\"type\":\"string\"},\"start_byte\":{\"type\":\"integer\",\"minimum\":0},\"end_byte\":{\"type\":\"integer\",\"minimum\":0}}},\"symbols\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Batch list of symbols to extract under one shared max_bytes budget.\"},\"with_deps\":{\"type\":\"boolean\",\"description\":\"Include signatures of referenced types and callees.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Maximum UTF-8 byte budget for returned source/context.\"},\"source_offset\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"UTF-8 byte offset within target symbol source.\"},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Starting index offset when listing symbols.\"}}}}")
-    ts.append("{\"name\":\"wysna_patch\",\"description\":\"Checked declaration-level or multi-file workspace patch (source, symbol, hunks, create, delete) guarded by graph/plan hash and in-memory typecheck.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to a .wysna file inside the server root (single-symbol mode).\"},\"symbol\":{\"type\":\"string\",\"description\":\"Target declaration name or Class.method (single-symbol mode).\"},\"replacement\":{\"type\":\"string\",\"description\":\"Replacement declaration Wysna code (single-symbol mode).\"},\"expect_graph_hash\":{\"type\":\"string\",\"description\":\"Optional optimistic lock graph hash (single-symbol mode).\"},\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root (workspace mode).\"},\"edits\":{\"type\":\"array\",\"description\":\"Array of workspace edit objects ({path, source|symbol+replacement|hunks|create+source|delete}) to check and apply together.\"},\"expect_plan_hash\":{\"type\":\"string\",\"description\":\"Plan hash from preview (required with apply=true in workspace mode).\"},\"discover\":{\"type\":\"boolean\",\"description\":\"Discover tests under tests/ (workspace mode).\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before planning/applying (workspace mode).\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run tests on the staged workspace. Requires --allow-exec.\"},\"apply\":{\"type\":\"boolean\",\"description\":\"Write verified patch to disk (default false).\"}}}}")
+    ts.append("{\"name\":\"wysna_patch\",\"description\":\"Checked declaration-level, surgical in-symbol (--old/--new), or multi-file workspace patch guarded by graph/plan hash and in-memory typecheck.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to a .wysna file inside the server root (single-symbol mode).\"},\"symbol\":{\"type\":\"string\",\"description\":\"Target declaration name or Class.method (single-symbol mode).\"},\"replacement\":{\"type\":\"string\",\"description\":\"Full replacement declaration Wysna code (single-symbol mode).\"},\"old_text\":{\"type\":\"string\",\"description\":\"Exact unique snippet inside target symbol to replace surgically (single-symbol mode).\"},\"new_text\":{\"type\":\"string\",\"description\":\"Replacement text for old_text (empty string allowed; single-symbol mode).\"},\"expect_graph_hash\":{\"type\":\"string\",\"description\":\"Optional optimistic lock graph hash (single-symbol mode).\"},\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root (workspace mode).\"},\"edits\":{\"type\":\"array\",\"description\":\"Array of workspace edit objects ({path, source|symbol+replacement|symbol+old_text+new_text|symbol+hunks|hunks|create+source|delete}) to check and apply together.\"},\"expect_plan_hash\":{\"type\":\"string\",\"description\":\"Plan hash from preview (required with apply=true in workspace mode).\"},\"discover\":{\"type\":\"boolean\",\"description\":\"Discover tests under tests/ (workspace mode).\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before planning/applying (workspace mode).\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run tests on the staged workspace. Requires --allow-exec.\"},\"apply\":{\"type\":\"boolean\",\"description\":\"Write verified patch to disk (default false).\"}}}}")
     ts.append("{\"name\":\"wysna_project_check\",\"description\":\"Static project-wide typecheck across wysna.toml targets and lockfile verification.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root.\"},\"target\":{\"type\":\"string\",\"description\":\"Optional target name from wysna.toml.\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before checking.\"}},\"required\":[\"manifest\"]}}")
     ts.append("{\"name\":\"wysna_project_test\",\"description\":\"List test plans deterministically (list=true) or execute project tests when MCP server was started with --allow-exec.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root.\"},\"list\":{\"type\":\"boolean\",\"description\":\"Return static test plan and plan_hash without executing code.\"},\"discover\":{\"type\":\"boolean\",\"description\":\"Discover test files under tests/.\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before listing or running tests.\"},\"filter\":{\"type\":\"string\",\"description\":\"Substring filter on test ID/name.\"},\"case\":{\"type\":\"string\",\"description\":\"Run only the specified test case ID.\"},\"expect_plan_hash\":{\"type\":\"string\",\"description\":\"Verify test selection against a previously listed plan_hash.\"}},\"required\":[\"manifest\"]}}")
     ts.append("{\"name\":\"wysna_skills\",\"description\":\"Version-matched concise coding and workflow guides embedded in Wysna.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"description\":\"overview, agent-loop, syntax, graph, patch, contracts, stdlib.\"}}}}")

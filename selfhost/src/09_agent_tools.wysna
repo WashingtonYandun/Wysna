@@ -1663,12 +1663,64 @@ fn tool_handle_inspect(args: list[str], json_mode: bool) -> unit {
     exit(0)
 }
 
+fn tool_find_nth_match(hay: str, needle: str) -> list[int] {
+    if needle == "" or len(needle) > len(hay) { return [0, -1] }
+    let mut count = 0
+    let mut first_idx = -1
+    let limit = len(hay) - len(needle) + 1
+    let mut i = 0
+    while i < limit {
+        if slice(hay, i, i + len(needle)) == needle {
+            count = count + 1
+            if first_idx < 0 { first_idx = i }
+            i = i + len(needle)
+        } else {
+            i = i + 1
+        }
+    }
+    return [count, first_idx]
+}
+
+fn tool_replace_lf_with_crlf(text: str) -> str {
+    let mut parts: list[str] = []
+    for i in 0..len(text) {
+        if text[i] == "\n" { parts.append("\r\n") } else { parts.append(text[i]) }
+    }
+    return join_strings(parts, "")
+}
+
+fn tool_surgical_replace_unique(hay: str, old_text: str, new_text: str) -> list[str] {
+    let mut eff_old = old_text
+    let mut eff_new = new_text
+    let mut hit = tool_find_nth_match(hay, eff_old)
+    if hit[0] == 0 and tool_find_nth_match(hay, "\r\n")[0] > 0 and tool_find_nth_match(old_text, "\r")[0] == 0 and tool_find_nth_match(old_text, "\n")[0] > 0 {
+        let candidate = tool_replace_lf_with_crlf(old_text)
+        let retry = tool_find_nth_match(hay, candidate)
+        if retry[0] > 0 {
+            eff_old = candidate
+            if tool_find_nth_match(new_text, "\r")[0] == 0 {
+                eff_new = tool_replace_lf_with_crlf(new_text)
+            }
+            hit = retry
+        }
+    }
+    if hit[0] != 1 { return ["0", str(hit[0])] }
+    let pos = hit[1]
+    return ["1", slice(hay, 0, pos) + eff_new + slice(hay, pos + len(eff_old), len(hay))]
+}
+
 fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     let mut file = ""
     let mut symbol = ""
     let mut replacement = ""
     let mut has_with = false
     let mut with_file = ""
+    let mut old_text = ""
+    let mut has_old = false
+    let mut old_file = ""
+    let mut new_text = ""
+    let mut has_new = false
+    let mut new_file = ""
     let mut expect_hash = ""
     let mut manifest = ""
     let mut edits_file = ""
@@ -1693,6 +1745,20 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
             i = i + 2
         } elif a == "--with-file" and i + 1 < len(args) {
             with_file = args[i + 1]
+            i = i + 2
+        } elif a == "--old" and i + 1 < len(args) {
+            old_text = args[i + 1]
+            has_old = true
+            i = i + 2
+        } elif a == "--old-file" and i + 1 < len(args) {
+            old_file = args[i + 1]
+            i = i + 2
+        } elif a == "--new" and i + 1 < len(args) {
+            new_text = args[i + 1]
+            has_new = true
+            i = i + 2
+        } elif a == "--new-file" and i + 1 < len(args) {
+            new_file = args[i + 1]
             i = i + 2
         } elif a == "--expect-graph-hash" and i + 1 < len(args) {
             expect_hash = args[i + 1]
@@ -1725,8 +1791,10 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
             report_error("<cli>", "W5002", 1, 1, "unknown option for patch: " + a)
         }
     }
+    let any_with = has_with or with_file != ""
+    let any_surgical = has_old or old_file != "" or has_new or new_file != ""
     if edits_file != "" {
-        if manifest == "" or file != "" or symbol != "" or has_with or with_file != "" or expect_hash != "" {
+        if manifest == "" or file != "" or symbol != "" or any_with or any_surgical or expect_hash != "" {
             report_error("<cli>", "W5002", 1, 1, "workspace patch requires --manifest and --edits without single-source options")
         }
         proj_handle_workspace_patch(manifest, edits_file, expect_plan_hash, apply, discover, frozen, test, json_mode)
@@ -1735,14 +1803,46 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     if file == "" or symbol == "" or manifest != "" or expect_plan_hash != "" or discover or frozen or test {
         report_error("<cli>", "W5002", 1, 1, "patch requires a file path and --symbol")
     }
-    if with_file != "" {
-        replacement = read_file(with_file) else err {
-            report_error(with_file, "W5003", 1, 1, "cannot read --with-file: " + with_file)
-            ""
-        }
-        has_with = true
+    if any_with and any_surgical {
+        report_error("<cli>", "W5002", 1, 1, "cannot combine --with/--with-file with --old/--new")
     }
-    if not has_with { report_error("<cli>", "W5002", 1, 1, "patch requires --with or --with-file") }
+    if any_surgical {
+        if has_old and old_file != "" {
+            report_error("<cli>", "W5002", 1, 1, "provide either --old or --old-file, not both")
+        }
+        if has_new and new_file != "" {
+            report_error("<cli>", "W5002", 1, 1, "provide either --new or --new-file, not both")
+        }
+        if old_file != "" {
+            old_text = read_file(old_file) else err {
+                report_error(old_file, "W5003", 1, 1, "cannot read --old-file: " + old_file)
+                ""
+            }
+            has_old = true
+        }
+        if new_file != "" {
+            new_text = read_file(new_file) else err {
+                report_error(new_file, "W5003", 1, 1, "cannot read --new-file: " + new_file)
+                ""
+            }
+            has_new = true
+        }
+        if not has_old or not has_new or old_text == "" {
+            report_error("<cli>", "W5002", 1, 1, "surgical patch requires non-empty --old/--old-file and --new/--new-file")
+        }
+    } else {
+        if with_file != "" {
+            if has_with {
+                report_error("<cli>", "W5002", 1, 1, "provide either --with or --with-file, not both")
+            }
+            replacement = read_file(with_file) else err {
+                report_error(with_file, "W5003", 1, 1, "cannot read --with-file: " + with_file)
+                ""
+            }
+            has_with = true
+        }
+        if not has_with { report_error("<cli>", "W5002", 1, 1, "patch requires --with/--with-file or --old/--new") }
+    }
     let loaded = module_read_text_or_overlay(file)
     if loaded[0] != "1" {
         report_error(file, "W5003", 1, 1, "cannot read input file: " + file)
@@ -1761,7 +1861,16 @@ fn tool_handle_patch(args: list[str], json_mode: bool) -> unit {
     if target.start_char >= target.end_char {
         report_error(file, "W5002", 1, 1, "patch target has no editable declaration range")
     }
-    let candidate = slice(src, 0, target.start_char) + replacement + slice(src, target.end_char, len(src))
+    let mut final_rep = replacement
+    if any_surgical {
+        let sym_slice = slice(src, target.start_char, target.end_char)
+        let patched = tool_surgical_replace_unique(sym_slice, old_text, new_text)
+        if patched[0] != "1" {
+            report_error(file, "W5002", target.line, target.col, "Patch target matched " + patched[1] + " times inside symbol '" + symbol + "' (expected 1)")
+        }
+        final_rep = patched[1]
+    }
+    let candidate = slice(src, 0, target.start_char) + final_rep + slice(src, target.end_char, len(src))
     let canonical = module_canonical(file)
     let checked_after = check_source(candidate, canonical)
     mir_verify(mir_build(checked_after))

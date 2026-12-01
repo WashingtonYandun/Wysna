@@ -237,10 +237,22 @@ def build_registry(
     def tool_patch(ws: Path, args: Dict[str, Any]) -> str:
         src = resolve_confined_path(ws, str(args.get("source", "")))
         sym = str(args.get("symbol", ""))
-        repl = str(args.get("replacement", ""))
-        if not sym or not repl:
-            return "Error: wysna_patch requires 'source', 'symbol', and 'replacement'"
-        cli_args = ["patch", str(src), "--symbol", sym, "--with", repl, "--apply", "--output-format=json-v1"]
+        repl = args.get("replacement")
+        old_text = args.get("old_text")
+        new_text = args.get("new_text")
+        has_surgical = old_text is not None or new_text is not None
+        if not sym:
+            return "Error: wysna_patch requires 'source' and 'symbol'"
+        if repl is not None and has_surgical:
+            return "Error: wysna_patch cannot combine 'replacement' with 'old_text'/'new_text'"
+        if has_surgical:
+            if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
+                return "Error: wysna_patch surgical mode requires non-empty string 'old_text' and string 'new_text'"
+            cli_args = ["patch", str(src), "--symbol", sym, "--old", old_text, "--new", new_text, "--apply", "--output-format=json-v1"]
+        else:
+            if not isinstance(repl, str) or not repl:
+                return "Error: wysna_patch requires 'replacement' or ('old_text' and 'new_text')"
+            cli_args = ["patch", str(src), "--symbol", sym, "--with", repl, "--apply", "--output-format=json-v1"]
         if args.get("expect_graph_hash"):
             cli_args.extend(["--expect-graph-hash", str(args["expect_graph_hash"])])
         return _run_wysna_cli(ws, cli_args, repo_root, wysna_bin)
@@ -248,7 +260,7 @@ def build_registry(
     reg.register("wysna_check", '{"path": "wysna.toml or src/file.wysna"}', tool_check)
     reg.register("wysna_graph", '{"source"?: "src/f.wysna", "symbol"?: "name", "rel"?: "impact|callers|callees|usages"}', tool_graph)
     reg.register("wysna_inspect", '{"source": "src/f.wysna", "symbol"?: "fn", "with_deps"?: true, "max_bytes"?: 2048}', tool_inspect)
-    reg.register("wysna_patch", '{"source": "src/f.wysna", "symbol": "fn", "replacement": "code", "expect_graph_hash"?: "graph:..."}', tool_patch)
+    reg.register("wysna_patch", '{"source": "src/f.wysna", "symbol": "fn", "replacement"?: "full_decl", "old_text"?: "snippet", "new_text"?: "updated", "expect_graph_hash"?: "graph:..."}', tool_patch)
     return reg
 
 
