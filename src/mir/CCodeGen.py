@@ -333,6 +333,14 @@ class CCodeGen:
         return None
 
     @staticmethod
+    def _bytes_runtime_helper(function):
+        for name, arity in (('byte_len', 1), ('byte_at', 2), ('slice_bytes', 3),
+                            ('_utf8_error_offset', 1), ('_utf8_from_valid_bytes', 1)):
+            if stdlib_declaration(function, 'bytes', name, arity):
+                return name
+        return None
+
+    @staticmethod
     def _display_fn_name(name):
         raw = name[9:] if name.startswith('wysna_fn_') else name
         if raw.startswith('__wysna_module_'):
@@ -718,6 +726,26 @@ class CCodeGen:
             if self.interner.get_entry(function.return_type).data == TYPE_U8:
                 call = f'wysna_pack_u8_owned({call})'
             lines.append(f'    return {call};')
+            lines.extend(['}', ''])
+            self._sync_info = None
+            return lines
+        bytes_helper = self._bytes_runtime_helper(function)
+        if bytes_helper is not None:
+            p_names = [self.name(index) for index in function.params]
+            int_arg = lambda idx: p_names[idx] if self.slots[function.params[idx]].storage != 'value' else f'wysna_as_int({p_names[idx]})'
+            if bytes_helper == 'byte_len':
+                expr = f'wysna_bytes_byte_len({p_names[0]})'
+            elif bytes_helper == 'byte_at':
+                expr = f'wysna_bytes_byte_at({p_names[0]}, {int_arg(1)})'
+            elif bytes_helper == 'slice_bytes':
+                expr = f'wysna_bytes_slice_bytes({p_names[0]}, {int_arg(1)}, {int_arg(2)})'
+            elif bytes_helper == '_utf8_error_offset':
+                expr = f'wysna_bytes_utf8_error_offset({p_names[0]})'
+            else:
+                expr = f'wysna_bytes_from_valid_utf8({p_names[0]})'
+            if self.ctype(function.return_type) == 'WVal' and bytes_helper in ('byte_len', 'byte_at', '_utf8_error_offset'):
+                expr = f'wysna_int({expr})'
+            lines.append(f'    return {expr};')
             lines.extend(['}', ''])
             self._sync_info = None
             return lines

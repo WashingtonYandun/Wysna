@@ -517,6 +517,8 @@ extern WVal wysna_builtin_chr(WVal v);
 extern WVal wysna_builtin_slice(WVal s, WVal start, WVal end);
 extern WVal wysna_builtin_join_strings(WVal parts, WVal separator);
 extern WVal wysna_builtin_bytes(WVal s);
+extern int64_t wysna_bytes_utf8_error_offset(WVal list_val);
+extern WVal wysna_bytes_from_valid_utf8(WVal list_val);
 extern WVal wysna_builtin_enumerate(WVal list_val);
 extern WVal wysna_builtin_dict_items(WVal dict_val);
 extern WVal wysna_builtin_read_file(WVal path);
@@ -1026,12 +1028,110 @@ static inline bool wysna_val64_read_sso(WVal64 w, char out[7], size_t* out_len) 
 
 static inline WVal wysna_clone(WVal v) {
     if (W_LIKELY(wysna_is_immediate(v))) return v;
+#if !defined(WYSNA_HAS_ASAN)
+    if (W_LIKELY(!wysna_runtime_context.multi_threaded && wysna_runtime_context.mem_telemetry_disabled)) {
+        uint32_t hi = wysna_hi(v);
+        if (hi == WVAL_HI_OBJECT) {
+            WStructBuf* st = wysna_as_struct(v);
+            if (W_LIKELY(st && !st->control && st->refcount > 0 && st->refcount < INT32_MAX)) {
+                st->refcount++;
+                return v;
+            }
+        } else if (hi == WVAL_HI_ENUM) {
+            WEnumBuf* en = wysna_as_enum(v);
+            if (W_LIKELY(en && en->refcount > 0 && en->refcount < INT32_MAX)) {
+                en->refcount++;
+                return v;
+            }
+        } else if (hi == WVAL_HI_STRUCT) {
+            WStructBuf* st = wysna_as_struct(v);
+            if (W_LIKELY(st && st->refcount > 0 && st->refcount < INT32_MAX)) {
+                st->refcount++;
+                return v;
+            }
+        } else if (hi == WVAL_HI_LIST) {
+            WListBuf* b = wysna_as_list(v);
+            if (W_LIKELY(b && b->refcount > 0 && b->refcount < INT32_MAX)) {
+                b->refcount++;
+                return v;
+            }
+        }
+    }
+#endif
     return wysna_clone_heap(v);
 }
 
 static inline void wysna_release(WVal v) {
     if (W_LIKELY(wysna_is_immediate(v))) return;
+#if !defined(WYSNA_HAS_ASAN)
+    if (W_LIKELY(!wysna_runtime_context.multi_threaded && wysna_runtime_context.mem_telemetry_disabled)) {
+        uint32_t hi = wysna_hi(v);
+        if (hi == WVAL_HI_OBJECT) {
+            WStructBuf* obj = wysna_as_struct(v);
+            if (W_LIKELY(obj && !obj->control && !wysna_runtime_context.cycle_collection_enabled && obj->refcount > 1)) {
+                obj->refcount--;
+                return;
+            }
+        } else if (hi == WVAL_HI_ENUM) {
+            WEnumBuf* en = wysna_as_enum(v);
+            if (W_LIKELY(en && en->refcount > 1)) {
+                en->refcount--;
+                return;
+            }
+        } else if (hi == WVAL_HI_STRUCT) {
+            WStructBuf* st = wysna_as_struct(v);
+            if (W_LIKELY(st && st->refcount > 1)) {
+                st->refcount--;
+                return;
+            }
+        } else if (hi == WVAL_HI_LIST) {
+            WListBuf* b = wysna_as_list(v);
+            if (W_LIKELY(b && b->refcount > 1)) {
+                b->refcount--;
+                return;
+            }
+        }
+    }
+#endif
     wysna_release_heap(v);
+}
+
+static inline int64_t wysna_bytes_byte_len(WVal s) {
+    if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
+        wysna_runtime_fail_unlocated("W4003", "byte_len() expects str");
+    }
+    return (int64_t)wysna_str_len(s);
+}
+
+static inline int64_t wysna_bytes_byte_at(WVal s, int64_t index) {
+    if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
+        wysna_runtime_fail_unlocated("W4003", "byte_at() expects str");
+    }
+    char scratch[7];
+    size_t blen = 0;
+    const char* sdata = wysna_str_bytes(s, scratch, &blen);
+    if (W_UNLIKELY(index < 0 || (size_t)index >= blen)) {
+        wysna_runtime_fail("W4002", "String byte index out of bounds (index %" PRId64 ", byte length %zu)", index, blen);
+    }
+    return (int64_t)(unsigned char)sdata[index];
+}
+
+static inline WVal wysna_bytes_slice_bytes(WVal s, int64_t start, int64_t end) {
+    if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
+        wysna_runtime_fail_unlocated("W4003", "slice_bytes() expects str");
+    }
+    char scratch[7];
+    size_t blen = 0;
+    const char* sdata = wysna_str_bytes(s, scratch, &blen);
+    size_t st = start < 0 ? 0 : ((size_t)start > blen ? blen : (size_t)start);
+    size_t en = end < 0 ? 0 : ((size_t)end > blen ? blen : (size_t)end);
+    if (en <= st) return wysna_sso_from_n("", 0);
+    if ((st > 0 && (((unsigned char)sdata[st] & 0xC0u) == 0x80u)) ||
+        (en < blen && (((unsigned char)sdata[en] & 0xC0u) == 0x80u))) {
+        wysna_runtime_fail("W4003", "slice_bytes range must fall on UTF-8 codepoint boundaries");
+    }
+    if (st == 0 && en == blen) return wysna_clone(s);
+    return wysna_copy_str_n(sdata + st, en - st);
 }
 
 static inline int64_t wysna_consume_int(WVal v) {

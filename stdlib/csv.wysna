@@ -1,9 +1,12 @@
+import "std/bytes" as utf8
+
 pub struct CsvError { line: int, column: int, message: str }
 
 fn needs_quoting(value: str) -> bool {
-    for index in 0..len(value) {
-        let ch = value[index]
-        if ch == "," or ch == "\"" or ch == "\n" or ch == "\r" {
+    let n = utf8.byte_len(value)
+    for index in 0..n {
+        let b = utf8.byte_at(value, index)
+        if b == 44 or b == 34 or b == 10 or b == 13 {
             return true
         }
     }
@@ -11,7 +14,7 @@ fn needs_quoting(value: str) -> bool {
 }
 
 pub fn parse(source: str) -> list[list[str]] ! CsvError {
-    let total = len(source)
+    let total = utf8.byte_len(source)
     if total == 0 {
         return []
     }
@@ -25,7 +28,7 @@ pub fn parse(source: str) -> list[list[str]] ! CsvError {
         let mut expect_field = true
         while expect_field {
             expect_field = false
-            if index < total and source[index] == "\"" {
+            if index < total and utf8.byte_at(source, index) == 34 {
                 let start_line = line
                 let start_col = col
                 index = index + 1
@@ -33,9 +36,9 @@ pub fn parse(source: str) -> list[list[str]] ! CsvError {
                 let mut parts: list[str] = []
                 let mut closed = false
                 while index < total {
-                    let ch = source[index]
-                    if ch == "\"" {
-                        if index + 1 < total and source[index + 1] == "\"" {
+                    let b = utf8.byte_at(source, index)
+                    if b == 34 {
+                        if index + 1 < total and utf8.byte_at(source, index + 1) == 34 {
                             parts.append("\"")
                             index = index + 2
                             col = col + 2
@@ -47,53 +50,60 @@ pub fn parse(source: str) -> list[list[str]] ! CsvError {
                         }
                     } else {
                         let chunk_start = index
-                        while index < total and source[index] != "\"" {
-                            if source[index] == "\n" {
+                        while index < total {
+                            let cb = utf8.byte_at(source, index)
+                            if cb == 34 { break }
+                            if cb == 10 {
                                 line = line + 1
                                 col = 1
-                            } else {
+                            } elif cb < 128 or cb >= 192 {
                                 col = col + 1
                             }
                             index = index + 1
                         }
-                        parts.append(slice(source, chunk_start, index))
+                        parts.append(utf8.slice_bytes(source, chunk_start, index))
                     }
                 }
                 if not closed {
                     return Err(CsvError { line: start_line, column: start_col, message: "unterminated quoted CSV field" })
                 }
                 row.append(join_strings(parts, ""))
-                if index < total and source[index] != "," and source[index] != "\n" and source[index] != "\r" {
-                    return Err(CsvError { line: line, column: col, message: "unexpected character after closing quote in CSV field" })
+                if index < total {
+                    let after = utf8.byte_at(source, index)
+                    if after != 44 and after != 10 and after != 13 {
+                        return Err(CsvError { line: line, column: col, message: "unexpected character after closing quote in CSV field" })
+                    }
                 }
             } else {
                 let field_start = index
                 while index < total {
-                    let ch = source[index]
-                    if ch == "\"" {
+                    let b = utf8.byte_at(source, index)
+                    if b == 34 {
                         return Err(CsvError { line: line, column: col, message: "unexpected quote inside unquoted CSV field" })
                     }
-                    if ch == "," or ch == "\n" or ch == "\r" {
+                    if b == 44 or b == 10 or b == 13 {
                         break
                     }
                     index = index + 1
-                    col = col + 1
+                    if b < 128 or b >= 192 {
+                        col = col + 1
+                    }
                 }
-                row.append(slice(source, field_start, index))
+                row.append(utf8.slice_bytes(source, field_start, index))
             }
 
-            if index < total and source[index] == "," {
+            if index < total and utf8.byte_at(source, index) == 44 {
                 index = index + 1
                 col = col + 1
                 expect_field = true
-            } elif index < total and source[index] == "\r" {
+            } elif index < total and utf8.byte_at(source, index) == 13 {
                 index = index + 1
-                if index < total and source[index] == "\n" {
+                if index < total and utf8.byte_at(source, index) == 10 {
                     index = index + 1
                 }
                 line = line + 1
                 col = 1
-            } elif index < total and source[index] == "\n" {
+            } elif index < total and utf8.byte_at(source, index) == 10 {
                 index = index + 1
                 line = line + 1
                 col = 1

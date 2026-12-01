@@ -386,6 +386,105 @@ WYSNA_RT_FN WVal wysna_builtin_bytes(WVal s) {
     return wysna_make_hi_ptr(WVAL_HI_LIST, b);
 }
 
+static inline int64_t wysna_bytes_byte_len(WVal s) {
+    if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
+        wysna_runtime_fail_unlocated("W4003", "byte_len() expects str");
+    }
+    return (int64_t)wysna_str_len(s);
+}
+
+static inline int64_t wysna_bytes_byte_at(WVal s, int64_t index) {
+    if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
+        wysna_runtime_fail_unlocated("W4003", "byte_at() expects str");
+    }
+    char scratch[7];
+    size_t blen = 0;
+    const char* sdata = wysna_str_bytes(s, scratch, &blen);
+    if (W_UNLIKELY(index < 0 || (size_t)index >= blen)) {
+        wysna_runtime_fail("W4002", "String byte index out of bounds (index %" PRId64 ", byte length %zu)", index, blen);
+    }
+    return (int64_t)(unsigned char)sdata[index];
+}
+
+static inline WVal wysna_bytes_slice_bytes(WVal s, int64_t start, int64_t end) {
+    if (W_UNLIKELY(wysna_tag(s) != W_STR)) {
+        wysna_runtime_fail_unlocated("W4003", "slice_bytes() expects str");
+    }
+    char scratch[7];
+    size_t blen = 0;
+    const char* sdata = wysna_str_bytes(s, scratch, &blen);
+    size_t st = start < 0 ? 0 : ((size_t)start > blen ? blen : (size_t)start);
+    size_t en = end < 0 ? 0 : ((size_t)end > blen ? blen : (size_t)end);
+    if (en <= st) return wysna_sso_from_n("", 0);
+    if ((st > 0 && (((unsigned char)sdata[st] & 0xC0u) == 0x80u)) ||
+        (en < blen && (((unsigned char)sdata[en] & 0xC0u) == 0x80u))) {
+        wysna_runtime_fail("W4003", "slice_bytes range must fall on UTF-8 codepoint boundaries");
+    }
+    if (st == 0 && en == blen) return wysna_clone(s);
+    return wysna_copy_str_n(sdata + st, en - st);
+}
+
+WYSNA_RT_FN int64_t wysna_bytes_utf8_error_offset(WVal list_val) {
+    if (W_UNLIKELY(wysna_tag(list_val) != W_LIST)) {
+        wysna_runtime_fail_unlocated("W4003", "utf8 validator expects list[int]");
+    }
+    WListBuf* b = wysna_as_list(list_val);
+    int32_t n = b->len;
+    int32_t i = 0;
+    while (i < n) {
+        int64_t first = wysna_as_int(wysna_list_load(b, i));
+        int32_t count = 1;
+        int64_t codepoint = first;
+        int64_t minimum = 0;
+        if (first < 0 || first > 244) return (int64_t)i;
+        if (first >= 240) { count = 4; codepoint = first - 240; minimum = 65536; }
+        else if (first >= 224) { count = 3; codepoint = first - 224; minimum = 2048; }
+        else if (first >= 194) { count = 2; codepoint = first - 192; minimum = 128; }
+        else if (first >= 128) return (int64_t)i;
+        if (i + count > n) return (int64_t)i;
+        for (int32_t off = 1; off < count; off++) {
+            int64_t next = wysna_as_int(wysna_list_load(b, i + off));
+            if (next < 128 || next > 191) return (int64_t)(i + off);
+            codepoint = codepoint * 64 + next - 128;
+        }
+        if (codepoint < minimum || codepoint > 1114111 || (codepoint >= 55296 && codepoint <= 57343)) {
+            return (int64_t)i;
+        }
+        i += count;
+    }
+    return -1;
+}
+
+WYSNA_RT_FN WVal wysna_bytes_from_valid_utf8(WVal list_val) {
+    if (W_UNLIKELY(wysna_tag(list_val) != W_LIST)) {
+        wysna_runtime_fail_unlocated("W4003", "from_bytes expects list[int]");
+    }
+    WListBuf* b = wysna_as_list(list_val);
+    int32_t n = b->len;
+    if (n <= 0) return wysna_sso_from_n("", 0);
+    if (n <= 6) {
+        char small[7];
+        for (int32_t i = 0; i < n; i++) {
+            small[i] = (char)(unsigned char)wysna_as_int(wysna_list_load(b, i));
+        }
+        return wysna_sso_from_n(small, (size_t)n);
+    }
+    char* out = (char*)wysna_alloc_safe((size_t)n + 1);
+    bool ascii = true;
+    for (int32_t i = 0; i < n; i++) {
+        uint8_t byte_val = (uint8_t)wysna_as_int(wysna_list_load(b, i));
+        if (byte_val >= 0x80u) ascii = false;
+        out[i] = (char)byte_val;
+    }
+    out[n] = '\0';
+    WVal s = wysna_owned_str_n(out, (size_t)n);
+    if (ascii) {
+        WStringBuf* owner = wysna_str_owner(s);
+        if (owner) owner->codepoint_count = (size_t)n;
+    }
+    return s;
+}
+
 WYSNA_RT_FN WVal wysna_builtin_enumerate(WVal list_val) {
     if (wysna_tag(list_val) != W_LIST) {
         wysna_runtime_fail_unlocated("W4003", "enumerate() expects list");

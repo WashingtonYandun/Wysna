@@ -37,7 +37,8 @@ fn b64_decode_char(code: int, url_safe: bool) -> int {
 fn encode_base64_with_alphabet(data: list[int], alphabet: str, pad: bool) -> str {
     let n = len(data)
     if n == 0 { return "" }
-    let mut parts: list[str] = []
+    let alpha = utf8.encode(alphabet)
+    let mut out: list[int] = []
     let mut i = 0
     while i < n {
         let b0 = normalize_byte(data[i])
@@ -50,25 +51,25 @@ fn encode_base64_with_alphabet(data: list[int], alphabet: str, pad: bool) -> str
         let c1 = (triple / 4096) % 64
         let c2 = (triple / 64) % 64
         let c3 = triple % 64
-        parts.append(alphabet[c0])
-        parts.append(alphabet[c1])
+        out.append(alpha[c0])
+        out.append(alpha[c1])
         if has_b1 {
-            parts.append(alphabet[c2])
+            out.append(alpha[c2])
         } elif pad {
-            parts.append("=")
+            out.append(61)
         }
         if has_b2 {
-            parts.append(alphabet[c3])
+            out.append(alpha[c3])
         } elif pad {
-            parts.append("=")
+            out.append(61)
         }
         i = i + 3
     }
-    return join_strings(parts, "")
+    return utf8.from_bytes(out) else err { "" }
 }
 
 fn decode_base64_impl(encoded: str, codec_name: str, url_safe: bool, require_padding: bool) -> list[int] ! EncodingError {
-    let n = len(encoded)
+    let n = utf8.byte_len(encoded)
     if n == 0 {
         let empty: list[int] = []
         return empty
@@ -81,7 +82,7 @@ fn decode_base64_impl(encoded: str, codec_name: str, url_safe: bool, require_pad
     }
     let mut unpadded_len = n
     let mut pad_count = 0
-    while unpadded_len > 0 and encoded[unpadded_len - 1] == "=" {
+    while unpadded_len > 0 and utf8.byte_at(encoded, unpadded_len - 1) == 61 {
         unpadded_len = unpadded_len - 1
         pad_count = pad_count + 1
     }
@@ -98,11 +99,11 @@ fn decode_base64_impl(encoded: str, codec_name: str, url_safe: bool, require_pad
         if rem == 1 {
             return Err(EncodingError { codec: codec_name, message: "truncated base64 quantum", position: i })
         }
-        let v0 = b64_decode_char(ord(encoded[i]), url_safe)
+        let v0 = b64_decode_char(utf8.byte_at(encoded, i), url_safe)
         if v0 < 0 {
             return Err(EncodingError { codec: codec_name, message: "invalid base64 character", position: i })
         }
-        let v1 = b64_decode_char(ord(encoded[i + 1]), url_safe)
+        let v1 = b64_decode_char(utf8.byte_at(encoded, i + 1), url_safe)
         if v1 < 0 {
             return Err(EncodingError { codec: codec_name, message: "invalid base64 character", position: i + 1 })
         }
@@ -111,7 +112,7 @@ fn decode_base64_impl(encoded: str, codec_name: str, url_safe: bool, require_pad
             out.append((val / 16) % 256)
             break
         }
-        let v2 = b64_decode_char(ord(encoded[i + 2]), url_safe)
+        let v2 = b64_decode_char(utf8.byte_at(encoded, i + 2), url_safe)
         if v2 < 0 {
             return Err(EncodingError { codec: codec_name, message: "invalid base64 character", position: i + 2 })
         }
@@ -121,7 +122,7 @@ fn decode_base64_impl(encoded: str, codec_name: str, url_safe: bool, require_pad
             out.append((val / 4) % 256)
             break
         }
-        let v3 = b64_decode_char(ord(encoded[i + 3]), url_safe)
+        let v3 = b64_decode_char(utf8.byte_at(encoded, i + 3), url_safe)
         if v3 < 0 {
             return Err(EncodingError { codec: codec_name, message: "invalid base64 character", position: i + 3 })
         }
@@ -176,13 +177,14 @@ pub fn base64url_decode_str(encoded: str) -> str ! EncodingError {
 
 pub fn hex_encode(data: list[int]) -> str {
     if len(data) == 0 { return "" }
-    let mut parts: list[str] = []
+    let alpha = utf8.encode(HEX_LOWER_CHARS)
+    let mut out: list[int] = []
     for i in 0..len(data) {
         let b = normalize_byte(data[i])
-        parts.append(HEX_LOWER_CHARS[b / 16])
-        parts.append(HEX_LOWER_CHARS[b % 16])
+        out.append(alpha[b / 16])
+        out.append(alpha[b % 16])
     }
-    return join_strings(parts, "")
+    return utf8.from_bytes(out) else err { "" }
 }
 
 pub fn hex_encode_str(text: str) -> str {
@@ -190,18 +192,18 @@ pub fn hex_encode_str(text: str) -> str {
 }
 
 pub fn hex_decode(encoded: str) -> list[int] ! EncodingError {
-    let n = len(encoded)
+    let n = utf8.byte_len(encoded)
     if (n % 2) != 0 {
         return Err(EncodingError { codec: "hex", message: "hex input length must be even", position: n })
     }
     let mut out: list[int] = []
     let mut i = 0
     while i < n {
-        let hi = hex_nibble(ord(encoded[i]))
+        let hi = hex_nibble(utf8.byte_at(encoded, i))
         if hi < 0 {
             return Err(EncodingError { codec: "hex", message: "invalid hexadecimal character", position: i })
         }
-        let lo = hex_nibble(ord(encoded[i + 1]))
+        let lo = hex_nibble(utf8.byte_at(encoded, i + 1))
         if lo < 0 {
             return Err(EncodingError { codec: "hex", message: "invalid hexadecimal character", position: i + 1 })
         }
@@ -229,42 +231,40 @@ fn is_url_unreserved(code: int) -> bool {
 pub fn url_encode(text: str) -> str {
     let raw = bytes(text)
     if len(raw) == 0 { return "" }
-    let mut parts: list[str] = []
+    let alpha = utf8.encode(HEX_UPPER_CHARS)
+    let mut out: list[int] = []
     for i in 0..len(raw) {
         let b = raw[i]
         if is_url_unreserved(b) {
-            parts.append(chr(b))
+            out.append(b)
         } else {
-            parts.append("%")
-            parts.append(HEX_UPPER_CHARS[b / 16])
-            parts.append(HEX_UPPER_CHARS[b % 16])
+            out.append(37)
+            out.append(alpha[b / 16])
+            out.append(alpha[b % 16])
         }
     }
-    return join_strings(parts, "")
+    return utf8.from_bytes(out) else err { "" }
 }
 
 pub fn url_decode(encoded: str) -> str ! EncodingError {
-    let n = len(encoded)
+    let n = utf8.byte_len(encoded)
     let mut out: list[int] = []
     let mut i = 0
     while i < n {
-        let ch = encoded[i]
-        if ch == "%" {
+        let b = utf8.byte_at(encoded, i)
+        if b == 37 {
             if i + 2 >= n {
                 return Err(EncodingError { codec: "url", message: "incomplete percent-encoding escape", position: i })
             }
-            let hi = hex_nibble(ord(encoded[i + 1]))
-            let lo = hex_nibble(ord(encoded[i + 2]))
+            let hi = hex_nibble(utf8.byte_at(encoded, i + 1))
+            let lo = hex_nibble(utf8.byte_at(encoded, i + 2))
             if hi < 0 or lo < 0 {
                 return Err(EncodingError { codec: "url", message: "invalid percent-encoding escape", position: i })
             }
             out.append((hi * 16) + lo)
             i = i + 3
         } else {
-            let chunk = bytes(ch)
-            for j in 0..len(chunk) {
-                out.append(chunk[j])
-            }
+            out.append(b)
             i = i + 1
         }
     }
