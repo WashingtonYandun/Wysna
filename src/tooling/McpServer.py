@@ -90,14 +90,16 @@ TOOLS = [
          "source_offset": {"type": "integer", "minimum": 0, "description": "UTF-8 byte offset within target symbol source."},
          "offset": {"type": "integer", "minimum": 0, "description": "Starting index offset when listing symbols."}}}},
     {"name": "wysna_patch",
-     "description": "Checked declaration-level or multi-file workspace patch (source, symbol, hunks, create, delete) guarded by graph/plan hash and in-memory typecheck.",
+     "description": "Checked declaration-level, surgical in-symbol (--old/--new), or multi-file workspace patch guarded by graph/plan hash and in-memory typecheck.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "Path to a .wysna file inside the server root (single-symbol mode)."},
          "symbol": {"type": "string", "description": "Target declaration name or Class.method (single-symbol mode)."},
-         "replacement": {"type": "string", "description": "Replacement declaration Wysna code (single-symbol mode)."},
+         "replacement": {"type": "string", "description": "Full replacement declaration Wysna code (single-symbol mode)."},
+         "old_text": {"type": "string", "description": "Exact unique snippet inside target symbol to replace surgically (single-symbol mode)."},
+         "new_text": {"type": "string", "description": "Replacement text for old_text (empty string allowed; single-symbol mode)."},
          "expect_graph_hash": {"type": "string", "description": "Optional optimistic lock graph hash (single-symbol mode)."},
          "manifest": {"type": "string", "description": "Path to wysna.toml inside server root (workspace mode)."},
-         "edits": {"type": "array", "description": "Array of workspace edit objects ({path, source|symbol+replacement|hunks|create+source|delete}) checked and applied together.",
+         "edits": {"type": "array", "description": "Array of workspace edit objects ({path, source|symbol+replacement|symbol+old_text+new_text|symbol+hunks|hunks|create+source|delete}) checked and applied together.",
                    "items": {"type": "object"}},
          "expect_plan_hash": {"type": "string", "description": "Plan hash from preview (required with apply=true in workspace mode)."},
          "discover": {"type": "boolean", "description": "Discover test files under tests/ (workspace mode)."},
@@ -420,7 +422,7 @@ class McpServer:
             edits = arguments.get("edits")
             if not isinstance(manifest_raw, str) or not manifest_raw or edits is None:
                 raise ToolError("workspace 'wysna_patch' requires 'manifest' and 'edits'")
-            if any(arguments.get(k) is not None for k in ("path", "symbol", "replacement", "expect_graph_hash")):
+            if any(arguments.get(k) is not None for k in ("path", "symbol", "replacement", "old_text", "new_text", "expect_graph_hash")):
                 raise ToolError("workspace 'wysna_patch' cannot combine single-symbol options with 'manifest'/'edits'")
             manifest_path = Path(self._confine(manifest_raw))
             try:
@@ -462,8 +464,18 @@ class McpServer:
         raw_path = arguments.get("path")
         symbol = arguments.get("symbol")
         replacement = arguments.get("replacement")
-        if not raw_path or not symbol or not replacement:
-            raise ToolError("'wysna_patch' requires 'path', 'symbol', and 'replacement'")
+        old_text = arguments.get("old_text")
+        new_text = arguments.get("new_text")
+        has_surgical = old_text is not None or new_text is not None
+        if not raw_path or not symbol:
+            raise ToolError("'wysna_patch' requires 'path' and 'symbol'")
+        if replacement is not None and has_surgical:
+            raise ToolError("'wysna_patch' cannot combine 'replacement' with 'old_text'/'new_text'")
+        if has_surgical:
+            if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
+                raise ToolError("'wysna_patch' surgical mode requires non-empty string 'old_text' and string 'new_text'")
+        elif replacement is None or not replacement:
+            raise ToolError("'wysna_patch' requires 'replacement' or ('old_text' and 'new_text')")
         resolved = self._confine(raw_path)
         _, source, _ = read_source_snapshot(resolved)
         try:
@@ -471,6 +483,8 @@ class McpServer:
                 resolved,
                 symbol,
                 replacement,
+                old_text=old_text,
+                new_text=new_text,
                 expect_graph_hash=arguments.get("expect_graph_hash"),
                 apply=bool(arguments.get("apply")),
                 service=self.service,

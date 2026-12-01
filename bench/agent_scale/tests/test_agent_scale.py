@@ -216,3 +216,31 @@ def test_cli_mock_end_to_end_smoke(tmp_path):
     for run in data["runs"]:
         assert run["finished_reason"] == "done"
         assert run["turns"] == 2
+
+
+def test_b_wysna_surgical_patch_solves_t1(tmp_path):
+    from bench.agent_scale.agent import build_registry
+
+    template = tmp_path / "template"
+    generate_project(template, target_loc=1200, seed=11)
+    t1 = ALL_TASKS["T1"]()
+    ws = prepare_task_workspace(template, t1, work_root=tmp_path)
+    ok_before, _ = t1.oracle(ws, REPO_ROOT, None)
+    assert not ok_before
+
+    reg = build_registry("B_wysna", repo_root=REPO_ROOT)
+    out, _, done = reg.execute(
+        ws,
+        "wysna_patch",
+        {
+            "source": "src/pricing.wysna",
+            "symbol": "apply_tier_discount",
+            "old_text": "(subtotal_cents * 85) / 100",
+            "new_text": "(subtotal_cents * 75) / 100",
+        },
+        8192,
+    )
+    assert "exit=0" in out, out
+    assert not done
+    ok_after, details = t1.oracle(ws, REPO_ROOT, None)
+    assert ok_after, details

@@ -60,10 +60,10 @@ def _apply_hunks(name, path, original_bytes, hunks):
     return text.encode('utf-8')
 
 
-def _apply_symbol_edit(resolver, root, name, path, original_bytes, symbol_name, replacement):
+def _resolve_symbol_node(resolver, root, name, path, symbol_name):
     from compiler.SemanticGraph import resolve_graph_symbol
-    if not isinstance(symbol_name, str) or not symbol_name.strip() or not isinstance(replacement, str):
-        raise WysnaError(f"Symbol edit requires non-empty 'symbol' and string 'replacement' for {name!r}",
+    if not isinstance(symbol_name, str) or not symbol_name.strip():
+        raise WysnaError(f"Symbol edit requires non-empty 'symbol' for {name!r}",
                          file=str(path), code='W5002', stage='patch')
     service = CompilerService(project_root=root, project_resolver=resolver)
     checked = service.check_file(path)
@@ -77,7 +77,22 @@ def _apply_symbol_edit(resolver, root, name, path, original_bytes, symbol_name, 
             f"Target symbol '{symbol_name}' belongs to '{node['file']}', not '{path}'",
             file=str(path), code='W5002', stage='patch',
         )
+    return node
+
+
+def _apply_symbol_edit(resolver, root, name, path, original_bytes, symbol_name, replacement):
+    if not isinstance(replacement, str):
+        raise WysnaError(f"Symbol edit requires string 'replacement' for {name!r}",
+                         file=str(path), code='W5002', stage='patch')
+    node = _resolve_symbol_node(resolver, root, name, path, symbol_name)
     return original_bytes[:node['start_byte']] + replacement.encode('utf-8') + original_bytes[node['end_byte']:]
+
+
+def _apply_symbol_hunks(resolver, root, name, path, original_bytes, symbol_name, hunks):
+    node = _resolve_symbol_node(resolver, root, name, path, symbol_name)
+    sym_bytes = original_bytes[node['start_byte']:node['end_byte']]
+    patched_sym = _apply_hunks(f"{name}:{symbol_name}", path, sym_bytes, hunks)
+    return original_bytes[:node['start_byte']] + patched_sym + original_bytes[node['end_byte']:]
 
 
 def _load_edits(resolver, root, files, request, protected_entries):
@@ -133,11 +148,18 @@ def _load_edits(resolver, root, files, request, protected_entries):
             after = source.encode('utf-8')
         elif keys == {'symbol', 'replacement'}:
             after = _apply_symbol_edit(resolver, root, name, path, before, edit['symbol'], edit['replacement'])
+        elif keys == {'symbol', 'old_text', 'new_text'}:
+            after = _apply_symbol_hunks(
+                resolver, root, name, path, before, edit['symbol'],
+                [{'old_text': edit['old_text'], 'new_text': edit['new_text']}],
+            )
+        elif keys == {'symbol', 'hunks'}:
+            after = _apply_symbol_hunks(resolver, root, name, path, before, edit['symbol'], edit['hunks'])
         elif keys == {'hunks'}:
             after = _apply_hunks(name, path, before, edit['hunks'])
         else:
             raise ValueError(
-                f"Unsupported workspace edit keys for {name!r}; expected source, symbol+replacement, hunks, create+source, or delete"
+                f"Unsupported workspace edit keys for {name!r}; expected source, symbol+replacement, symbol+old_text+new_text, symbol+hunks, hunks, create+source, or delete"
             )
         if before != after:
             edits[name] = ('modify', path, before, after)

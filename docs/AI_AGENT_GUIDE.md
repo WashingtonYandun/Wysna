@@ -99,11 +99,12 @@ wysna graph src/main.wysna --output-format=json-v1
 wysna graph src/main.wysna --symbol Service --rel impact --output-format=json-v1
 wysna inspect src/main.wysna --symbol run_pipeline --with-deps --max-bytes 2048 --output-format=json-v1
 wysna patch src/main.wysna --symbol Service.run --expect-graph-hash graph:... --with "..." --apply --output-format=json-v1
+wysna patch src/main.wysna --symbol Service.run --old "limit + 1" --new "limit + 2" --expect-graph-hash graph:... --apply --output-format=json-v1
 wysna patch --manifest wysna.toml --edits changes.json --apply --expect-plan-hash HASH --output-format=json-v1
 wysna lsp
 ```
 
-`wysna inspect` enforces UTF-8 byte budgets via `--max-bytes` (`--source-offset` / `--offset`), returns resumable fetch handles in `omitted[].ref`, and surfaces `call_resolution` plus `analysis_boundaries` (`virtual-dispatch`, `indirect-call`, `c-ffi`) across `graph` and `inspect`. Both Seed and the Native SDK (`patch --manifest ... --edits ...` and `wysna_patch` MCP) support checked multi-file workspace patches with unified diffs, impact selection, plan-hash validation (`W5005`), and staged publication with rollback if a later operation fails.
+`wysna inspect` enforces UTF-8 byte budgets via `--max-bytes` (`--source-offset` / `--offset`), returns resumable fetch handles in `omitted[].ref`, and surfaces `call_resolution` plus `analysis_boundaries` (`virtual-dispatch`, `indirect-call`, `c-ffi`) across `graph` and `inspect`. Both Seed and the Native SDK (`patch --symbol ... --old ... --new ...`, `patch --manifest ... --edits ...` accepting `source`, `symbol+replacement`, `symbol+old_text+new_text`, `symbol+hunks`, `hunks`, `create`, `delete`, and `wysna_patch` MCP) support checked surgical and multi-file workspace patches with unified diffs, impact selection, plan-hash validation (`W5005`), and staged publication with rollback if a later operation fails.
 
 Para comprobar restricciones entre clases, declara roles con un atributo
 tipado y reglas en `wysna.toml`. Usa `wysna_graph` con `manifest` y `role`
