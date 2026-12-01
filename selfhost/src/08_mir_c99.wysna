@@ -538,6 +538,14 @@ fn mir_c_async_helper(function: MirFunction) -> str {
     if mir_c_stdlib_function(function, "async", "_take_task_value", 2) { return "wysna_spawn_take_option" }
     return ""
 }
+fn mir_c_bytes_helper(function: MirFunction) -> str {
+    if mir_c_stdlib_function(function, "bytes", "byte_len", 1) { return "byte_len" }
+    if mir_c_stdlib_function(function, "bytes", "byte_at", 2) { return "byte_at" }
+    if mir_c_stdlib_function(function, "bytes", "slice_bytes", 3) { return "slice_bytes" }
+    if mir_c_stdlib_function(function, "bytes", "_utf8_error_offset", 1) { return "_utf8_error_offset" }
+    if mir_c_stdlib_function(function, "bytes", "_utf8_from_valid_bytes", 1) { return "_utf8_from_valid_bytes" }
+    return ""
+}
 fn mir_c_coro_assign(function: MirFunction, dest_id: int, wval_var: str, indent: str) -> str {
     let tid = function.slots[dest_id].type_id
     let dname = mir_c_name(dest_id)
@@ -1145,6 +1153,31 @@ fn mir_c_function_with_sync(module: MirModule, function: MirFunction, sync_fns: 
         let returned = module.types[function.return_type]
         if returned.kind == "list" and returned.args[0] == 7 { call = "wysna_pack_u8_owned(" + call + ")" }
         return join_strings(parts, "") + "    return " + call + ";\n}\n"
+    }
+    let bytes_helper = mir_c_bytes_helper(function)
+    if bytes_helper != "" {
+        let p0 = mir_c_name(function.params[0])
+        let mut expr = ""
+        if bytes_helper == "byte_len" { expr = "wysna_bytes_byte_len(" + p0 + ")" }
+        elif bytes_helper == "byte_at" {
+            let p1 = mir_c_name(function.params[1])
+            let p1_i = if mir_value_storage(function.slots[function.params[1]].type_id) { "wysna_as_int(" + p1 + ")" } else { p1 }
+            expr = "wysna_bytes_byte_at(" + p0 + ", " + p1_i + ")"
+        } elif bytes_helper == "slice_bytes" {
+            let p1 = mir_c_name(function.params[1])
+            let p2 = mir_c_name(function.params[2])
+            let p1_i = if mir_value_storage(function.slots[function.params[1]].type_id) { "wysna_as_int(" + p1 + ")" } else { p1 }
+            let p2_i = if mir_value_storage(function.slots[function.params[2]].type_id) { "wysna_as_int(" + p2 + ")" } else { p2 }
+            expr = "wysna_bytes_slice_bytes(" + p0 + ", " + p1_i + ", " + p2_i + ")"
+        } elif bytes_helper == "_utf8_error_offset" {
+            expr = "wysna_bytes_utf8_error_offset(" + p0 + ")"
+        } else {
+            expr = "wysna_bytes_from_valid_utf8(" + p0 + ")"
+        }
+        if mir_value_storage(function.return_type) and (bytes_helper == "byte_len" or bytes_helper == "byte_at" or bytes_helper == "_utf8_error_offset") {
+            expr = "wysna_int(" + expr + ")"
+        }
+        return join_strings(parts, "") + "    return " + expr + ";\n}\n"
     }
     let info = mir_c_analyze_sync(module, function, sync_fns)
     let track_frame = len(function.name) > 9 and slice(function.name, 0, 9) == "wysna_fn_" and info.can_trap

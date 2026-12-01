@@ -31,10 +31,8 @@ pub class Bytes {
 
 pub fn from_text(text: str) -> Bytes {
     let result = Bytes()
-    for codepoint in 0..len(text) {
-        for byte in bytes(text[codepoint]) {
-            result.append(byte) else error { exit(1) }
-        }
+    for byte in bytes(text) {
+        result.append(byte) else error { exit(1) }
     }
     return result
 }

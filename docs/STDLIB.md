@@ -116,9 +116,10 @@ Wysna distributes modules under `std/` imported via canonical paths such as `imp
   - `algorithms.parallel_filter[T]` `(values: list[T], predicate: fn(T) -> bool) -> list[T]`: multi-core index-ordered parallel filter.
   - `algorithms.parallel_reduce[T]` `(values: list[T], initial: T, reducer: fn(T, T) -> T) -> T`: multi-core tree reduction.
   - `algorithms.parallel_batch[T]` `(values: list[T], batch_size: int) -> list[list[T]]`: split list into chunks for parallel batch processing.
-- `std/bytes`: UTF-8 codec operations.
+- `std/bytes`: UTF-8 codec and O(1) byte-slice primitives.
   - `bytes.encode(text) -> list[int]`: encode UTF-8 string into byte values (0–255).
-  - `bytes.decode(bytes) -> str ! Utf8Error`: decode byte values into validated UTF-8 string.
+  - `bytes.decode(data: list[int]) -> str ! Utf8Error` / `bytes.from_bytes(data: list[int]) -> str ! Utf8Error`: decode validated UTF-8 bytes into string.
+  - `bytes.byte_len(text: str) -> int`, `bytes.byte_at(text: str, index: int) -> int`, `bytes.slice_bytes(text: str, start: int, end: int) -> str`: O(1) UTF-8 byte length, byte indexing (0–255), and byte-range slicing on valid codepoint boundaries.
 - `std/crypto`: cryptographic hashing, message authentication, and authenticated encryption primitives.
   - `crypto.sha256(text: str) -> str ! CryptoError`: compute SHA-256 digest of UTF-8 string, returning 64-character lowercase hexadecimal string.
   - `crypto.sha256_bytes(data: Bytes) -> Bytes ! CryptoError`: compute raw 32-byte SHA-256 digest of byte buffer.
