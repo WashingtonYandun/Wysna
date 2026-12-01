@@ -481,15 +481,31 @@ WYSNA_RT_FN bool wysna_builtin_name(const char* name, const char* base) {
     return false;
 }
 
-static inline WEnumBuf* wysna_alloc_enum_buf(void) {
+static inline WEnumBuf* wysna_alloc_enum_buf(uint8_t* out_pooled) {
 #if !defined(WYSNA_HAS_ASAN)
     if (W_LIKELY(wysna_runtime_context.quotas_initialized &&
                  !wysna_runtime_context.multi_threaded &&
-                 wysna_runtime_context.max_heap_bytes == 0 &&
-                 wysna_runtime_context.enum_pool_len > 0)) {
-        return wysna_runtime_context.enum_pool[--wysna_runtime_context.enum_pool_len];
+                 wysna_runtime_context.max_heap_bytes == 0)) {
+        *out_pooled = 1;
+        if (wysna_runtime_context.enum_freelist) {
+            WEnumBuf* en = wysna_runtime_context.enum_freelist;
+            wysna_runtime_context.enum_freelist = (WEnumBuf*)(uintptr_t)en->enum_name;
+            return en;
+        }
+        WEnumSlab* slab = wysna_runtime_context.enum_slabs;
+        size_t header_size = ((sizeof(WEnumSlab) + sizeof(WVal) - 1) / sizeof(WVal)) * sizeof(WVal);
+        if (!slab || slab->used >= slab->cap) {
+            slab = (WEnumSlab*)malloc(header_size + sizeof(WEnumBuf) * (size_t)WYSNA_ENUM_SLAB_CAP);
+            if (!slab) wysna_runtime_fail_unlocated("W4003", "Out of memory");
+            slab->next = wysna_runtime_context.enum_slabs;
+            slab->used = 0;
+            slab->cap = WYSNA_ENUM_SLAB_CAP;
+            wysna_runtime_context.enum_slabs = slab;
+        }
+        return (WEnumBuf*)((char*)slab + header_size) + (slab->used++);
     }
 #endif
+    *out_pooled = 0;
     return (WEnumBuf*)wysna_alloc_safe(sizeof(WEnumBuf));
 }
 
@@ -525,9 +541,11 @@ WYSNA_RT_FN WVal wysna_enum_literal(WEnumBuf* literal, const char* enum_name, co
 WYSNA_RT_FN WVal wysna_enum(const char* enum_name, const char* variant) {
     bool is_option = enum_name && enum_name[0] == 'O' && wysna_builtin_name(enum_name, "Option");
     if (is_option && strcmp(variant, "None") == 0) return wysna_none();
-    WEnumBuf* en = wysna_alloc_enum_buf();
+    uint8_t pooled = 0;
+    WEnumBuf* en = wysna_alloc_enum_buf(&pooled);
     en->refcount = 1;
     en->has_payload = false;
+    en->pooled = pooled;
     en->enum_name = is_option ? "Option" : enum_name;
     en->variant = variant;
     en->payload = wysna_unit();
@@ -540,9 +558,11 @@ WYSNA_RT_FN WVal wysna_enum_payload(const char* enum_name, const char* variant, 
         if (variant && variant[0] == 'O' && strcmp(variant, "Ok") == 0) return wysna_ok(payload);
         if (variant && variant[0] == 'E' && strcmp(variant, "Err") == 0) return wysna_err(payload);
     }
-    WEnumBuf* en = wysna_alloc_enum_buf();
+    uint8_t pooled = 0;
+    WEnumBuf* en = wysna_alloc_enum_buf(&pooled);
     en->refcount = 1;
     en->has_payload = true;
+    en->pooled = pooled;
     en->enum_name = (enum_name && enum_name[0] == 'O' && wysna_builtin_name(enum_name, "Option")) ? "Option" : enum_name;
     en->variant = variant;
     en->payload = payload;

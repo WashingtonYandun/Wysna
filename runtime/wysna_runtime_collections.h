@@ -165,6 +165,7 @@ WYSNA_RT_FN WVal wysna_make_struct(const char* name, int32_t count, const char**
     st->vtable = NULL;
     st->name = name;
     st->len = count;
+    st->flags = 0;
     st->keys = (const char**)((char*)st + sizeof(WStructBuf));
     st->vals = (WVal*)((char*)st + sizeof(WStructBuf) + keys_size);
     wysna_mem_on_alloc();
@@ -193,6 +194,7 @@ WYSNA_RT_FN WVal wysna_make_object(const char* name, int32_t count, const char**
     st->vtable = NULL;
     st->name = name;
     st->len = count;
+    st->flags = 0;
     st->keys = (const char**)((char*)st + sizeof(WStructBuf));
     st->vals = (WVal*)((char*)st + sizeof(WStructBuf) + keys_size);
     wysna_mem_on_alloc();
@@ -207,16 +209,15 @@ static inline size_t wysna_struct_vals_offset(void) {
     return ((sizeof(WStructBuf) + sizeof(WVal) - 1) / sizeof(WVal)) * sizeof(WVal);
 }
 
-WYSNA_RT_FN WVal wysna_make_struct_static(const char* name, int32_t count, const char* const* keys, const WVal* vals) {
-    size_t vals_offset = wysna_struct_vals_offset();
-    bool pooled_cap = false;
+static inline WStructBuf* wysna_alloc_static_struct_buf(int32_t count, size_t vals_offset, uint8_t* out_flags) {
     WStructBuf* st = NULL;
+    *out_flags = 0;
     if (count <= 4) {
 #if !defined(WYSNA_HAS_ASAN)
         if (W_LIKELY(wysna_runtime_context.quotas_initialized &&
                      !wysna_runtime_context.multi_threaded &&
                      wysna_runtime_context.max_heap_bytes == 0)) {
-            pooled_cap = true;
+            *out_flags = W_STRUCT_FLAG_POOLED;
             if (wysna_runtime_context.struct_freelist) {
                 st = wysna_runtime_context.struct_freelist;
                 wysna_runtime_context.struct_freelist = (WStructBuf*)(uintptr_t)st->keys;
@@ -234,19 +235,25 @@ WYSNA_RT_FN WVal wysna_make_struct_static(const char* name, int32_t count, const
                 }
                 st = (WStructBuf*)((char*)slab + header_size + slot_stride * (size_t)(slab->used++));
             }
+            return st;
         }
 #endif
     }
-    if (!st) {
-        int32_t cap = count > 0 ? count : 1;
-        size_t total = vals_offset + sizeof(WVal) * (size_t)cap;
-        st = (WStructBuf*)wysna_alloc_safe(total);
-    }
+    int32_t cap = count > 0 ? count : 1;
+    size_t total = vals_offset + sizeof(WVal) * (size_t)cap;
+    return (WStructBuf*)wysna_alloc_safe(total);
+}
+
+WYSNA_RT_FN WVal wysna_make_struct_static(const char* name, int32_t count, const char* const* keys, const WVal* vals) {
+    size_t vals_offset = wysna_struct_vals_offset();
+    uint8_t flags = 0;
+    WStructBuf* st = wysna_alloc_static_struct_buf(count, vals_offset, &flags);
     st->refcount = 1;
     st->control = NULL;
-    st->vtable = pooled_cap ? (const WClassVTable*)(uintptr_t)1 : NULL;
+    st->vtable = NULL;
     st->name = name;
     st->len = count;
+    st->flags = flags;
     st->keys = (const char**)keys;
     st->vals = (WVal*)((char*)st + vals_offset);
     wysna_mem_on_alloc();
@@ -257,28 +264,20 @@ WYSNA_RT_FN WVal wysna_make_struct_static(const char* name, int32_t count, const
 }
 
 WYSNA_RT_FN WVal wysna_make_object_static(const char* name, int32_t count, const char* const* keys, const WVal* vals) {
-    int32_t cap = count > 0 ? count : 1;
     size_t vals_offset = wysna_struct_vals_offset();
-    size_t vals_size = sizeof(WVal) * (size_t)cap;
-    size_t total = vals_offset + vals_size;
-    WStructBuf* st = (WStructBuf*)wysna_alloc_safe(total);
+    uint8_t flags = 0;
+    WStructBuf* st = wysna_alloc_static_struct_buf(count, vals_offset, &flags);
     st->refcount = 1;
-    st->control = (WWeakControl*)wysna_alloc_safe(sizeof(WWeakControl));
-    memset(st->control, 0, sizeof(WWeakControl));
-    st->control->kind = W_WEAK;
-    st->control->strong = 1;
-    st->control->weak = 1;
-    st->control->color = W_COLOR_BLACK;
-    st->control->object = st;
-    wysna_mem_on_alloc();
+    st->control = NULL;
     st->vtable = NULL;
     st->name = name;
     st->len = count;
+    st->flags = flags;
     st->keys = (const char**)keys;
     st->vals = (WVal*)((char*)st + vals_offset);
     wysna_mem_on_alloc();
     for (int32_t i = 0; i < count; i++) {
-        st->vals[i] = wysna_clone(vals[i]);
+        st->vals[i] = wysna_is_immediate(vals[i]) ? vals[i] : wysna_clone_heap(vals[i]);
     }
     return wysna_make_hi_ptr(WVAL_HI_OBJECT, st);
 }
@@ -299,10 +298,10 @@ WYSNA_RT_FN WVal wysna_empty_weak(void) {
 /* Both helpers borrow their input and return one owned reference. */
 WYSNA_RT_FN WVal wysna_builtin_weak(WVal object) {
     WStructBuf* st = wysna_hi(object) == WVAL_HI_OBJECT ? wysna_as_struct(object) : NULL;
-    if (!st || !st->control) {
+    if (!st) {
         wysna_runtime_fail_unlocated("W4003", "weak expects a class object");
     }
-    WWeakControl* control = st->control;
+    WWeakControl* control = wysna_ensure_weak_control(st);
     wysna_check_retain_count(wysna_rc_load(&control->weak), "retain/weak");
     wysna_rc_inc(&control->weak);
     wysna_rc_note_retain();

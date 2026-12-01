@@ -87,6 +87,7 @@ struct MirCSyncInfo {
     hoisted_counters_list: list[int],
     entry_inits: list[list[MirCEntryInit]],
     borrowed_item: list[bool],
+    elided_receiver_src: list[int],
     unit_read: list[bool],
     can_trap: bool
 }
@@ -101,6 +102,7 @@ fn mir_c_empty_sync_info() -> MirCSyncInfo {
         hoisted_counters_list: empty_i,
         entry_inits: empty_inits,
         borrowed_item: empty_b,
+        elided_receiver_src: empty_i,
         unit_read: empty_b,
         can_trap: true
     }
@@ -159,6 +161,28 @@ fn mir_c_operation_opt(module: MirModule, function: MirFunction, operation: MirO
                     return helper + "(" + reference + ", " + idx_expr + ", " + arguments[0] + ", " + position + ");"
                 }
             }
+            if len(place.projections) == 1 and last.kind == "field" and place.root >= 0 {
+                let owner_type = module.types[last.owner_type]
+                if owner_type.kind == "class" {
+                    let mut recv_id = place.root
+                    if info.sync_mode and place.root < len(info.elided_receiver_src) and info.elided_receiver_src[place.root] >= 0 {
+                        recv_id = info.elided_receiver_src[place.root]
+                    }
+                    let recv_name = mir_c_name(recv_id)
+                    let rhs_id = operation.args[0]
+                    let rhs_tid = function.slots[rhs_id].type_id
+                    if rhs_tid == 4 and not mir_value_storage(rhs_tid) {
+                        return "wysna_obj_field_set_float_at(" + recv_name + ", " + str(last.index) + ", " + mir_c_name(rhs_id) + ");"
+                    }
+                    if rhs_tid == 3 and not mir_value_storage(rhs_tid) {
+                        return "wysna_obj_field_set_int_at(" + recv_name + ", " + str(last.index) + ", " + mir_c_name(rhs_id) + ");"
+                    }
+                    if rhs_tid == 2 and not mir_value_storage(rhs_tid) {
+                        return "wysna_obj_field_set_bool_at(" + recv_name + ", " + str(last.index) + ", " + mir_c_name(rhs_id) + ");"
+                    }
+                    return "wysna_obj_field_set_val_at(" + recv_name + ", " + str(last.index) + ", " + arguments[0] + ");"
+                }
+            }
         }
         return "wysna_assign(" + mir_c_place(module, function, place) + ", " + arguments[0] + ");"
     }
@@ -215,6 +239,9 @@ fn mir_c_operation_opt(module: MirModule, function: MirFunction, operation: MirO
         return mir_c_write_opt(function, result, value, true, info.sync_mode)
     }
     if kind == "clone" or kind == "narrow" {
+        if kind == "clone" and info.sync_mode and result >= 0 and result < len(info.elided_receiver_src) and info.elided_receiver_src[result] >= 0 {
+            return ""
+        }
         if kind == "clone" and info.sync_mode and function.slots[result].type_id == 1 and function.slots[operation.args[0]].type_id == 1 {
             return ""
         }
@@ -236,7 +263,7 @@ fn mir_c_operation_opt(module: MirModule, function: MirFunction, operation: MirO
     }
     if kind == "release" {
         let arg_id = operation.args[0]
-        if info.sync_mode and (function.slots[arg_id].type_id == 1 or info.borrowed_item[arg_id]) {
+        if info.sync_mode and (function.slots[arg_id].type_id == 1 or info.borrowed_item[arg_id] or (arg_id >= 0 and arg_id < len(info.elided_receiver_src) and info.elided_receiver_src[arg_id] >= 0)) {
             return ""
         }
         let name = mir_c_name(arg_id)
@@ -745,6 +772,10 @@ fn mir_c_analyze_sync(module: MirModule, function: MirFunction, sync_fns: dict[s
         unit_read.append(false)
         terminator_used.append(false)
     }
+    let mut elided_receiver_src: list[int] = []
+    for _i in 0..slot_count {
+        elided_receiver_src.append(-1)
+    }
     for bi in 0..block_count {
         let b = function.blocks[bi]
         let term = b.terminator
@@ -939,6 +970,72 @@ fn mir_c_analyze_sync(module: MirModule, function: MirFunction, sync_fns: dict[s
             if safe { borrowed_item[item] = true }
         }
     }
+    for bi in 0..block_count {
+        let ops = function.blocks[bi].operations
+        for oi in 0..len(ops) {
+            let op = ops[oi]
+            if op.opcode != "clone" or len(op.args) != 1 { continue }
+            let tmp = op.result
+            let src = op.args[0]
+            if tmp < 0 or tmp >= slot_count or src < 0 or src >= slot_count or tmp == src { continue }
+            if function.slots[tmp].parameter or definitions[tmp] != 1 or terminator_used[tmp] { continue }
+            if borrowed_item[tmp] or borrowed_item[src] { continue }
+            if module.types[function.slots[tmp].type_id].kind != "class" or module.types[function.slots[src].type_id].kind != "class" { continue }
+            let mut store_idx = -1
+            let mut safe = true
+            for kb in 0..block_count {
+                let kops = function.blocks[kb].operations
+                for ko in 0..len(kops) {
+                    if kb == bi and ko == oi { continue }
+                    let kop = kops[ko]
+                    let has_place = kop.opcode == "mutate" or kop.opcode == "store_place"
+                    let is_root = has_place and kop.place.root == tmp
+                    let mut in_proj = false
+                    if has_place {
+                        for proj in kop.place.projections {
+                            if proj.kind == "index" and proj.index == tmp { in_proj = true }
+                        }
+                    }
+                    let mut in_args = false
+                    for a in kop.args { if a == tmp { in_args = true } }
+                    if not is_root and not in_args and not in_proj { continue }
+                    if kb != bi or in_proj { safe = false break }
+                    if kop.opcode == "store_place" and is_root and not in_args and ko > oi and store_idx < 0 and len(kop.place.projections) == 1 and kop.place.projections[0].kind == "field" {
+                        if module.types[kop.place.projections[0].owner_type].kind == "class" {
+                            store_idx = ko
+                            continue
+                        }
+                    }
+                    if kop.opcode == "release" and len(kop.args) == 1 and kop.args[0] == tmp and not is_root and store_idx >= 0 and ko > store_idx {
+                        continue
+                    }
+                    safe = false
+                    break
+                }
+                if not safe { break }
+            }
+            if not safe or store_idx < 0 { continue }
+            for ko in (oi + 1)..(store_idx + 1) {
+                let kop = ops[ko]
+                if kop.result == src { safe = false break }
+                if kop.opcode == "release" {
+                    for a in kop.args { if a == src { safe = false break } }
+                    if not safe { break }
+                }
+                if (kop.opcode == "store_place" or kop.opcode == "mutate") and kop.place.root == src and len(kop.place.projections) == 0 {
+                    safe = false
+                    break
+                }
+                if mir_consumes(kop) and len(kop.args) > 0 and kop.args[0] == src {
+                    safe = false
+                    break
+                }
+            }
+            if safe {
+                elided_receiver_src[tmp] = src
+            }
+        }
+    }
     let mut can_trap = false
     for bi in 0..block_count {
         let term = function.blocks[bi].terminator
@@ -1004,6 +1101,7 @@ fn mir_c_analyze_sync(module: MirModule, function: MirFunction, sync_fns: dict[s
         hoisted_counters_list: hoisted_counters_list,
         entry_inits: entry_inits,
         borrowed_item: borrowed_item,
+        elided_receiver_src: elided_receiver_src,
         unit_read: unit_read,
         can_trap: can_trap
     }
@@ -1052,7 +1150,7 @@ fn mir_c_function_with_sync(module: MirModule, function: MirFunction, sync_fns: 
     let track_frame = len(function.name) > 9 and slice(function.name, 0, 9) == "wysna_fn_" and info.can_trap
     for i in 0..len(function.slots) {
         let slot = function.slots[i]
-        if not slot.parameter and (slot.type_id != 1 or info.unit_read[i]) {
+        if not slot.parameter and (i >= len(info.elided_receiver_src) or info.elided_receiver_src[i] < 0) and (slot.type_id != 1 or info.unit_read[i]) {
             parts.append("    " + mir_c_type(slot.type_id) + " " + mir_c_name(i) + " = " + (if mir_value_storage(slot.type_id) { "wysna_unit()" } else { "0" }) + ";\n")
         }
     }

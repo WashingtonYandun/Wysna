@@ -301,6 +301,44 @@ WYSNA_RT_FN WVal* wysna_field_ref_at(WVal* object, int32_t index) {
     return &st->vals[index];
 }
 
+static inline void wysna_obj_field_set_val_at(WVal object, int32_t index, WVal owned_val) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len)) {
+        wysna_release(owned_val);
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    }
+    WVal old = st->vals[index];
+    st->vals[index] = owned_val;
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
+static inline void wysna_obj_field_set_float_at(WVal object, int32_t index, double value) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    WVal old = st->vals[index];
+    st->vals[index] = wysna_float(value);
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
+static inline void wysna_obj_field_set_int_at(WVal object, int32_t index, int64_t value) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    WVal old = st->vals[index];
+    st->vals[index] = wysna_int(value);
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
+static inline void wysna_obj_field_set_bool_at(WVal object, int32_t index, bool value) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    WVal old = st->vals[index];
+    st->vals[index] = wysna_bool(value);
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
 static inline WVal wysna_not(WVal value) { return wysna_bool(!wysna_as_bool(value)); }
 static inline WVal wysna_equal(WVal left, WVal right) { return wysna_bool(wysna_eq(left, right)); }
 static inline WVal wysna_not_equal(WVal left, WVal right) { return wysna_bool(!wysna_eq(left, right)); }

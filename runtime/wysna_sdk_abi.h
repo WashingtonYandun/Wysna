@@ -79,12 +79,16 @@ typedef struct {
 typedef struct WWeakControl WWeakControl;
 typedef struct WClassVTable WClassVTable;
 
+#define WYSNA_ENUM_SLAB_CAP 4096
+#define W_STRUCT_FLAG_POOLED 1u
+
 typedef struct {
     int32_t refcount;
     WWeakControl* control;
     const WClassVTable* vtable;
     const char* name;
     int32_t len;
+    uint8_t flags;
     const char** keys;
     WVal* vals;
 } WStructBuf;
@@ -140,6 +144,12 @@ typedef struct WStructSlab {
     int32_t cap;
 } WStructSlab;
 
+typedef struct WEnumSlab {
+    struct WEnumSlab* next;
+    int32_t used;
+    int32_t cap;
+} WEnumSlab;
+
 typedef struct WysnaRuntimeContext {
     WStringLiteral* string_literals;
     int64_t alloc_count;
@@ -164,6 +174,7 @@ typedef struct WysnaRuntimeContext {
     bool telemetry_initialized;
     bool mem_telemetry_disabled;
     bool multi_threaded;
+    bool cycle_collection_enabled;
     WWeakControl* purple_head;
     int64_t collected_cycles;
     bool collecting_cycles;
@@ -176,8 +187,8 @@ typedef struct WysnaRuntimeContext {
 #endif
     WBoxBuf* box_pool[16];
     int32_t box_pool_len;
-    WEnumBuf* enum_pool[16];
-    int32_t enum_pool_len;
+    WEnumSlab* enum_slabs;
+    WEnumBuf* enum_freelist;
     WStructSlab* struct_slabs;
     WStructBuf* struct_freelist;
 } WysnaRuntimeContext;
@@ -299,6 +310,7 @@ struct WIntBox {
 struct WEnumBuf {
     int32_t refcount;
     bool has_payload;
+    uint8_t pooled;
     const char* enum_name;
     const char* variant;
     WVal payload;
@@ -596,29 +608,29 @@ extern int64_t wysna_host_crypto_random_bytes(void* output_handle, int64_t count
 extern int64_t wysna_host_crypto_constant_time_compare(void* a_handle, void* b_handle);
 extern int64_t wysna_host_crypto_chacha20_poly1305_seal(void* key_handle, void* nonce_handle, void* aad_handle, void* plain_handle, void* output_handle);
 extern int64_t wysna_host_crypto_chacha20_poly1305_open(void* key_handle, void* nonce_handle, void* aad_handle, void* sealed_handle, void* output_handle);
-extern double wysna_host_math_sqrt(double x);
-extern double wysna_host_math_sin(double x);
-extern double wysna_host_math_cos(double x);
-extern double wysna_host_math_tan(double x);
-extern double wysna_host_math_asin(double x);
-extern double wysna_host_math_acos(double x);
-extern double wysna_host_math_atan(double x);
-extern double wysna_host_math_floor(double x);
-extern double wysna_host_math_ceil(double x);
-extern double wysna_host_math_round(double x);
-extern double wysna_host_math_trunc(double x);
-extern double wysna_host_math_fabs(double x);
-extern double wysna_host_math_log(double x);
-extern double wysna_host_math_log2(double x);
-extern double wysna_host_math_log10(double x);
-extern double wysna_host_math_exp(double x);
-extern double wysna_host_math_pow(double x, double y);
-extern double wysna_host_math_atan2(double x, double y);
-extern double wysna_host_math_hypot(double x, double y);
-extern double wysna_host_math_fmod(double x, double y);
-extern int64_t wysna_host_math_is_nan(double x);
-extern int64_t wysna_host_math_is_inf(double x);
-extern int64_t wysna_host_math_is_finite(double x);
+static inline double wysna_host_math_sqrt(double x) { return sqrt(x); }
+static inline double wysna_host_math_sin(double x) { return sin(x); }
+static inline double wysna_host_math_cos(double x) { return cos(x); }
+static inline double wysna_host_math_tan(double x) { return tan(x); }
+static inline double wysna_host_math_asin(double x) { return asin(x); }
+static inline double wysna_host_math_acos(double x) { return acos(x); }
+static inline double wysna_host_math_atan(double x) { return atan(x); }
+static inline double wysna_host_math_floor(double x) { return floor(x); }
+static inline double wysna_host_math_ceil(double x) { return ceil(x); }
+static inline double wysna_host_math_round(double x) { return round(x); }
+static inline double wysna_host_math_trunc(double x) { return trunc(x); }
+static inline double wysna_host_math_fabs(double x) { return fabs(x); }
+static inline double wysna_host_math_log(double x) { return log(x); }
+static inline double wysna_host_math_log2(double x) { return log2(x); }
+static inline double wysna_host_math_log10(double x) { return log10(x); }
+static inline double wysna_host_math_exp(double x) { return exp(x); }
+static inline double wysna_host_math_pow(double x, double y) { return pow(x, y); }
+static inline double wysna_host_math_atan2(double y, double x) { return atan2(y, x); }
+static inline double wysna_host_math_hypot(double x, double y) { return hypot(x, y); }
+static inline double wysna_host_math_fmod(double x, double y) { return fmod(x, y); }
+static inline int64_t wysna_host_math_is_nan(double x) { return isnan(x) ? 1 : 0; }
+static inline int64_t wysna_host_math_is_inf(double x) { return isinf(x) ? 1 : 0; }
+static inline int64_t wysna_host_math_is_finite(double x) { return isfinite(x) ? 1 : 0; }
 
 #if !defined(__wasi__)
 extern void wysna_host_process_request_cancel(WysnaProcessCancellation* cancellation, int signal);
@@ -654,6 +666,11 @@ static inline void wysna_runtime_set_position(const char* file, int32_t line, in
 }
 
 static inline void wysna_runtime_push_frame(const char* fn_name, const char* file, int32_t line) {
+#ifdef WYSNA_PROFILE_RELEASE
+    (void)fn_name;
+    (void)file;
+    (void)line;
+#else
     int32_t d = wysna_thread_diagnostics.call_depth;
     if (d >= 0 && d < 64) {
         wysna_thread_diagnostics.call_stack_fn[d] = fn_name;
@@ -661,12 +678,15 @@ static inline void wysna_runtime_push_frame(const char* fn_name, const char* fil
         wysna_thread_diagnostics.call_stack_line[d] = line;
     }
     wysna_thread_diagnostics.call_depth = d + 1;
+#endif
 }
 
 static inline void wysna_runtime_pop_frame(void) {
+#ifndef WYSNA_PROFILE_RELEASE
     if (wysna_thread_diagnostics.call_depth > 0) {
         wysna_thread_diagnostics.call_depth--;
     }
+#endif
 }
 
 static inline void wysna_step_tick(void) {
@@ -1331,6 +1351,44 @@ static inline WVal wysna_field_get_at(WVal object, int32_t index) {
     if (!st || index < 0 || index >= st->len)
         wysna_runtime_fail("W4003", "Invalid physical field read");
     return st->vals[index];
+}
+
+static inline void wysna_obj_field_set_val_at(WVal object, int32_t index, WVal owned_val) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len)) {
+        wysna_release(owned_val);
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    }
+    WVal old = st->vals[index];
+    st->vals[index] = owned_val;
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
+static inline void wysna_obj_field_set_float_at(WVal object, int32_t index, double value) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    WVal old = st->vals[index];
+    st->vals[index] = wysna_float(value);
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
+static inline void wysna_obj_field_set_int_at(WVal object, int32_t index, int64_t value) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    WVal old = st->vals[index];
+    st->vals[index] = wysna_int(value);
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
+}
+
+static inline void wysna_obj_field_set_bool_at(WVal object, int32_t index, bool value) {
+    WStructBuf* st = wysna_as_struct(object);
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
+        wysna_runtime_fail("W4003", "Invalid physical field destination");
+    WVal old = st->vals[index];
+    st->vals[index] = wysna_bool(value);
+    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
 }
 
 static inline int32_t wysna_list_iteration_length_at(WVal value, const char* file, int32_t line, int32_t col) {
