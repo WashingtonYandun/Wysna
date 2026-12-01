@@ -241,7 +241,7 @@ orchestrates a child command and has a user test entry. `std/http` adds a
 synchronous HTTP/HTTPS client with verified TLS, explicit timeouts and body/header
 limits; it returns redirects without following them and never retries automatically.
 The native CLI profile reports network as an available host capability, but it is
-not a network sandbox. See [`examples/http_json_client.wysna`](../examples/http_json_client.wysna)
+not a network sandbox. See [`examples/basics/http_json_client.wysna`](../examples/basics/http_json_client.wysna)
 for a JSON endpoint call.
 
 `wysna api std/json --output-format=json-v1` returns public symbol signatures,

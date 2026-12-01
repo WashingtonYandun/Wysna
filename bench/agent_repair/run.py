@@ -226,7 +226,7 @@ def main():
               'pilots': {}, 'late_utf8_inspect': {}}
     with tempfile.TemporaryDirectory(prefix='wysna-repair-bench-') as stage:
         root = Path(stage).resolve()
-        for example, function in (('automation', automation), ('wysofia-ops', sqlite)):
+        for example, function in (('automation', automation), ('audit-ops', sqlite)):
             rows = report['pilots'][example] = {'baseline': [], 'candidate': []}
             for index in range(args.repeats + 1):
                 for label, sdk in (('baseline', args.baseline_sdk), ('candidate', args.candidate_sdk)):

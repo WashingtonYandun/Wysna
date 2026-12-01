@@ -15,7 +15,7 @@ class NativeToolingTests(unittest.TestCase):
     def setUp(self):
         self.repo_root = Path(get_repo_root())
         self.wysna_cli = self.repo_root / "wysna"
-        self.sample_valid = self.repo_root / "examples/01_hello_world.wysna"
+        self.sample_valid = self.repo_root / "examples/basics/01_hello_world.wysna"
         self.crypto_smoke = self.repo_root / "tests/runtime/crypto_smoke.wysna"
 
     def test_check_with_compiler_engine_plain_and_json_v1(self):

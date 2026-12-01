@@ -151,7 +151,7 @@ Wysna distributes modules under `std/` imported via canonical paths such as `imp
   - The host enforces an 8 KiB URL limit, 32 KiB and 100 fields for request/response headers, 1 MiB request and response body limits, a 30-second total timeout, and a 5-second maximum connection timeout. A call may lower its timeout and response-body limit.
   - TLS certificate and hostname checks are enabled. Redirects and retries are disabled; a 3xx response is returned as-is. Secrets can be passed in request headers and are never logged by this API. URLs must be ASCII with non-ASCII components percent-encoded; header names and values must be ASCII.
   - The interpreter requires the optional `http` install extra (`pip install 'wysna[http]'`) and libcurl 8.3.0 or newer through PycURL. Native builds require libcurl 8.3.0 or newer, development files and `curl-config`; generated programs link libcurl. `std/http` is unavailable for `wasi-command` and does not sandbox network access. Streaming and an HTTP server are not included.
-  - See [`examples/http_json_client.wysna`](../examples/http_json_client.wysna) for a JSON endpoint example. It reads its endpoint and optional bearer token from `WYSNA_AI_ENDPOINT` and `WYSNA_AI_TOKEN`.
+  - See [`examples/basics/http_json_client.wysna`](../examples/basics/http_json_client.wysna) for a JSON endpoint example. It reads its endpoint and optional bearer token from `WYSNA_AI_ENDPOINT` and `WYSNA_AI_TOKEN`.
 - `std/test`: typed assertions for project test entries.
   - `test.expect(condition, message)`, `expect_equal_int(actual, expected, message)`, and `expect_equal_text(actual, expected, message)` terminate the test process when an assertion fails.
 

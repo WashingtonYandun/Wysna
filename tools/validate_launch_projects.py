@@ -44,7 +44,7 @@ def validate(sdk: Path, examples: Path) -> dict:
         binaries = {}
         products = root / 'bin'
         products.mkdir()
-        for name, target in (('automation', 'app'), ('wysofia-ops', 'ingest'), ('agent-worker', 'app')):
+        for name, target in (('automation', 'app'), ('audit-ops', 'ingest'), ('agent-worker', 'app')):
             project = root / name
             shutil.copytree(examples / name, project)
             manifest_path = project / 'wysna.toml'
@@ -68,14 +68,14 @@ def validate(sdk: Path, examples: Path) -> dict:
         output = root / 'result.json'
         data.write_text('[{"service":"worker","status_code":503,"latency_ms":1800,"token_cost":40}]',
                         encoding='utf-8')
-        execute([binaries['wysofia-ops'], data, output])
+        execute([binaries['audit-ops'], data, output])
         require(json.loads(output.read_text(encoding='utf-8')) == {
             'critical_events': 1, 'health_score': 50, 'total_events': 1,
             'total_tokens': 40, 'warning_events': 0,
         }, output.read_text(encoding='utf-8'))
         valid_report = output.read_bytes()
         data.write_text('[] invalid', encoding='utf-8')
-        execute([binaries['wysofia-ops'], data, output], expected=1)
+        execute([binaries['audit-ops'], data, output], expected=1)
         require(output.read_bytes() == valid_report, 'invalid input replaced an existing report')
 
         archive = root / 'agent-worker.tar'

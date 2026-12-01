@@ -43,7 +43,7 @@ def compile_worker(source, backend, profile, output):
         os.environ['CC'] = shlex.join(selected_sdk.compiler())
         os.environ['ZIG_GLOBAL_CACHE_DIR'] = str(selected_sdk.zig_cache())
         os.environ['ZIG_LOCAL_CACHE_DIR'] = str(Path(output).parent / 'zig-local')
-    libraries = (ROOT / 'bench/clock_adapter.c',) if source.name == 'steady_state.wysna' else ()
+    libraries = (ROOT / 'bench/micro/clock_adapter.c',) if source.name == 'steady_state.wysna' else ()
     service = CompilerService()
     parsed = service.parse(source.read_text(encoding='utf-8'), str(source))
     checked_start = time.perf_counter()
@@ -158,7 +158,7 @@ def campaign(output, qualification, profiles, compile_samples=5, runtime_samples
     policy = json.loads(policy_path.read_text(encoding='utf-8'))
     rows = []
     for name in cases or COMPARISON_CASES:
-        source = ROOT / 'bench' / name
+        source = ROOT / 'bench/micro' / name
         for profile in profiles:
             row = {'case': name, 'kind': 'startup' if name == 'startup.wysna' else 'steady' if name == 'steady_state.wysna' else 'workload', 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'profile': profile, 'engines': {}}
             expected_stdout = None

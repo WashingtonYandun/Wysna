@@ -585,7 +585,7 @@ def validate(sdk, report, strict_source=False, compiler_source=None, application
             run('scaffold-project-lock', ['project', 'lock', '--manifest', created])
             run('scaffold-project-test', ['project', 'test', '--manifest', created, '--frozen'])
 
-            app = project / 'wysofia-ops'
+            app = project / 'audit-ops'
             shutil.copytree(application, app)
             manifest_path = app / 'wysna.toml'
             source_path = app / 'src/main.wysna'

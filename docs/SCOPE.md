@@ -1,18 +1,10 @@
 # Product scope and maintenance policy
 
-Wysna is an experimental language for predictable automation written by people and
-AI agents. CLI tools and scripting are the first product workflow; general-purpose
-use remains the direction. Version 0.8.0 is published as a pre-1.0 line (with 0.7.0
-tagged desktop installers); it is not a security guarantee, and language contracts may evolve before 1.0.
+Wysna is a compiled general-purpose programming language for deterministic software, automation, and AI-assisted systems. CLI applications, backend/automation pipelines, data processing, and shared native/WebAssembly logic are primary workflows. **Wysna 1.1.0** is the current stable release line (published across macOS, Linux, and Windows installers); see [Known Limits](KNOWN_LIMITS.md) for exact operational bounds and security boundaries.
 
-## Instalación
+## Installation
 
-Para proyectos nativos C99, la descarga recomendada desde 0.8.0 es el [SDK nativo](NATIVE_SDK.md).
-Incluye el compilador escrito en Wysna, Zig y la biblioteca estándar, así como
-la creación de proyectos y la generación/verificación de `wysna.lock` (con o sin
-dependencias locales). La [distribución Seed](SEED_DISTRIBUTION.md) cubre los
-destinos y comandos que dependen del compilador de referencia, como WebAssembly,
-el backend LLVM experimental y el intérprete (`wysna repl`).
+For native and WebAssembly/WASI builds (`--target=web`, `--target=wasi`), the recommended default distribution is the [Native SDK](NATIVE_SDK.md). It bundles the self-hosted compiler written in Wysna, the Zig toolchain (with C99 used only as an internal lowering target), the standard library, project/lockfile workflows (`wysna.lock` with local or vendored packages), MCP server (`wysna mcp`), and native LSP (`wysna lsp`) with zero Python dependency. The [Seed distribution](SEED_DISTRIBUTION.md) provides the Python-backed reference interpreter (`wysna repl`), browser-library builds, and the experimental opt-in LLVM backend.
 
 Installer artifacts are qualified per source commit. A package must pass installation, repair/update,
 relocation where applicable, real program execution and uninstallation acceptance

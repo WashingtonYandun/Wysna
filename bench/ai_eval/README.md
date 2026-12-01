@@ -123,7 +123,7 @@ tiempo y tokens de un modelo, utiliza un proveedor real con uso reportado.
 ## Impacto observado en proyectos
 
 `impact_benchmark.py` contrasta el grafo con cambios de comportamiento en las
-pruebas declaradas de `shared-browser-app` y `wysofia-ops`. Por defecto aplica
+pruebas declaradas de `shared-browser-app` y `audit-ops`. Por defecto aplica
 cinco mutaciones en copias temporales y ejecuta las pruebas antes y después.
 También admite comparar una revisión de Git con otra revisión o con el árbol
 de trabajo. Los cambios de código de salida y stdout sirven como oráculo
@@ -134,7 +134,7 @@ del checkout que ejecuta el ensayo.
 ```sh
 python3 bench/ai_eval/impact_benchmark.py --output /tmp/wysna-impact.json
 python3 bench/ai_eval/impact_benchmark.py \
-  --project examples/wysofia-ops --base 2c77631 --entry src/main.wysna \
+  --project examples/audit-ops --base 2c77631 --entry src/main.wysna \
   --symbol parse_events_json --symbol decode_event --output /tmp/wysna-impact-revisions.json
 ```
 

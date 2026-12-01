@@ -84,7 +84,7 @@ class NativeToolchain:
                 + curl_cflags + sanitizer_flags)
         output_path = executable_name(os.fspath(output))
         libraries = tuple(os.fspath(library) for library in link_libraries)
-        clock_adapter = os.path.join(self.repo_root, 'bench', 'clock_adapter.c')
+        clock_adapter = os.path.join(self.repo_root, 'bench', 'micro', 'clock_adapter.c')
         if ('wysna_benchmark_nanoseconds' in c_source
                 and not any(lib.replace('\\', '/').endswith('clock_adapter.c') for lib in libraries)
                 and os.path.isfile(clock_adapter)):

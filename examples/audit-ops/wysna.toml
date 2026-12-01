@@ -1,7 +1,7 @@
 manifest_version = 1
 
 [package]
-name = "wysofia-ops"
+name = "audit-ops"
 version = "0.1.0"
 language = "1.1"
 

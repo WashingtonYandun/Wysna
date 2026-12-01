@@ -1,4 +1,4 @@
-"""Phase 6 tests: v0.8.0 Python-free native `api`, 11/11 MCP, `project` workflows, MIR temp-scope CoW speed, and `examples/wysofia-ops` dogfooding."""
+"""Phase 6 tests: v0.8.0 Python-free native `api`, 11/11 MCP, `project` workflows, MIR temp-scope CoW speed, and `examples/audit-ops` dogfooding."""
 import json
 import os
 from pathlib import Path
@@ -183,7 +183,7 @@ class Phase6V08AutonomyAndDogfoodTests(unittest.TestCase):
             scratch = work / "_scratch"
             scratch.mkdir()
             project = work / "project"
-            shutil.copytree(ROOT / "examples/wysofia-ops", project)
+            shutil.copytree(ROOT / "examples/audit-ops", project)
             manifest = project / "wysna.toml"
             (project / "wysna.lock").write_text("{}\n", encoding="utf-8")
 
@@ -372,13 +372,13 @@ fn main() { print(apply(rules.rule)) }
             self.assertEqual(bad_env["status"], "usage_error")
             self.assertEqual(bad_env["diagnostics"][0]["code"], "W5002")
 
-            manifest = ROOT / "examples/wysofia-ops/wysna.toml"
+            manifest = ROOT / "examples/audit-ops/wysna.toml"
             man_res = self._run_sdk(["api", "--manifest", str(manifest), "--output-format=json-v1"], ROOT, scratch)
             self.assertEqual(man_res.returncode, 0, man_res.stderr)
             man_env = json.loads(man_res.stdout)
             man_mods = {m["identity"] for m in man_env["result"]["modules"]}
-            self.assertIn("wysofia-ops@0.1.0/audit", man_mods)
-            self.assertIn("wysofia-ops@0.1.0/main", man_mods)
+            self.assertIn("audit-ops@0.1.0/audit", man_mods)
+            self.assertIn("audit-ops@0.1.0/main", man_mods)
 
     def test_native_mcp_11_tools_including_api_and_confinement(self):
         with tempfile.TemporaryDirectory(prefix="wysna_p6_mcp_") as tmp:
@@ -408,10 +408,10 @@ fn main() { print(apply(rules.rule)) }
                 self.assertEqual(ok_payload["result"]["schema_version"], "wysna.api-index/1")
                 self.assertTrue(any(m["identity"] == "std/json" for m in ok_payload["result"]["modules"]))
 
-                failed_man, man_payload = client.call_tool("wysna_api", {"manifest": "examples/wysofia-ops/wysna.toml"})
+                failed_man, man_payload = client.call_tool("wysna_api", {"manifest": "examples/audit-ops/wysna.toml"})
                 self.assertFalse(failed_man, man_payload)
                 man_ids = {m["identity"] for m in man_payload["result"]["modules"]}
-                self.assertIn("wysofia-ops@0.1.0/audit", man_ids)
+                self.assertIn("audit-ops@0.1.0/audit", man_ids)
 
                 failed_esc, esc_payload = client.call_tool("wysna_api", {"manifest": "../outside/wysna.toml"})
                 self.assertTrue(failed_esc, esc_payload)
@@ -439,8 +439,8 @@ fn main() { print(apply(rules.rule)) }
             scratch = work / "_scratch"
             scratch.mkdir()
 
-            manifest = ROOT / "examples/wysofia-ops/wysna.toml"
-            out_bin = work / executable_name("wysofia-ops")
+            manifest = ROOT / "examples/audit-ops/wysna.toml"
+            out_bin = work / executable_name("audit-ops")
 
             chk = self._run_sdk(["project", "check", "--manifest", str(manifest), "--output-format=json-v1"], work, scratch)
             self.assertEqual(chk.returncode, 0, chk.stderr + chk.stdout)
@@ -472,8 +472,8 @@ fn main() { print(apply(rules.rule)) }
                 sql_res = self._run_sdk(
                     [
                         "project", "run", "--manifest", str(manifest), "--target", "sqlite-audit",
-                        "--include-dir", str(ROOT / "examples/wysofia-ops/native"),
-                        "--link", str(ROOT / "examples/wysofia-ops/native/ops_sqlite.c"),
+                        "--include-dir", str(ROOT / "examples/audit-ops/native"),
+                        "--link", str(ROOT / "examples/audit-ops/native/ops_sqlite.c"),
                         "--library", "sqlite3",
                     ],
                     work,
