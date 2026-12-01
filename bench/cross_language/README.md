@@ -17,9 +17,13 @@ Los scripts `run.py`, `encode.py` y `render.py` reproducen los archivos `results
 
 ## Reproducción
 
-En macOS ARM64 compara dos SDK nativos de Wysna junto a Go, Rust, Python, JavaScript, Java y (opcionalmente) ZeroLang (`zero 0.3.4`). Para repetir el protocolo instala Python 3.11 o superior, Node.js, el JDK, Go, Rust con Cargo y el SDK de Wysna. Usa las versiones del informe para repetir la medición en condiciones comparables.
+En macOS ARM64 compara C (`clang -O3`), dos SDK nativos de Wysna, Go, Rust, Python, JavaScript, Java y (opcionalmente) ZeroLang (`zero 0.3.4`). Para repetir el protocolo instala Python 3.11 o superior, Node.js, el JDK, Go, Rust con Cargo, `clang` y el SDK de Wysna. Usa las versiones del informe para repetir la medición en condiciones comparables.
 
-ZeroLang se detecta automáticamente vía `--zero` (`PATH` o `~/.zero/bin/zero`) y puede omitirse explícitamente con `--no-zero`. Por equivalencia estricta, `zero v0.3.4` se mide en `startup`, recompilación de CLI editado (`startup_edit`), tamaño binario y diagnóstico JSON (`zero check --json`), mientras que `json` y `ledger` quedan registrados como `unsupported` debido a límites verificados en `v0.3.4` (`BLD004` sin `GeneralAlloc`/`PageAlloc`, `MEM003` de 128 KiB por frame, ausencia de `HashMap`/`JsonDoc` traversal y `main` `Void` sin código de salida `2`).
+ZeroLang se detecta automáticamente vía `--zero` (`PATH` o `~/.zero/bin/zero`) y puede omitirse explícitamente con `--no-zero`. C (`clang -O3 -std=c99 -lm`) se detecta con `--cc` y puede omitirse con `--no-c`. Por equivalencia estricta, `zero v0.3.4` se mide en `startup`, `sieve` (`100.000 × 20`), `base64` (`16 KiB × 40`), recompilación de CLI editado, tamaño binario y diagnóstico JSON (`zero check --json`), mientras que las cargas con `f64` (`nbody`, `mandelbrot`, `matmul`) o memoria dinámica (`binary_trees`, `storage`, `csv_agg`, `json`, `ledger`) quedan registradas en `unsupported_workloads` (`BLD004` sin `f64` ni `GeneralAlloc`/`PageAlloc`, `MEM003` de 128 KiB por frame).
+
+Usa `--workloads` (`all`, `core`, `extended`, o una lista separada por comas como `--workloads=startup,sieve,base64`) para ejecutar campañas parciales o completas. En Linux, `./bench/cross_language/perf_linux.sh <binario> [args...]` envuelve `perf stat` para capturar ciclos, IPC, fallos de caché y predicción de saltos sin tocar el código fuente.
+
+Todas las cargas imprimen un checksum determinista verificado por `assert_output()` antes de registrar tiempos (evitando *Dead Code Elimination* en LLVM/GCC/Go/JIT) y resumen `p50_ms`, `p95_ms`, `stddev_ms` y `p50_rss_bytes`.
 
 Para Java necesitas [Jackson Core 2.21.5](https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-core/2.21.5/jackson-core-2.21.5.jar). El runner valida su SHA-256 y usa el JAR local. El paquete ocupa espacio aparte de los archivos `.class`, y sólo se carga en la prueba de JSON.
 

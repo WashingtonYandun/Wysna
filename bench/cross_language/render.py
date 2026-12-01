@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 NAMES = {
+    "c": "C (clang -O3)",
     "wysna_baseline": "Wysna de referencia",
     "wysna": "Wysna candidato",
     "go": "Go",
@@ -22,6 +23,14 @@ CASES = {
     "json_10000": "JSON · 10.000 registros",
     "ledger_1000": "Rollback · 2.000 operaciones",
     "ledger_20000": "Rollback · 40.000 operaciones",
+    "nbody_500k": "N-Body · 500.000 pasos",
+    "mandelbrot_401": "Mandelbrot · 401×401",
+    "sieve_100k_x20": "Criba · 100.000 × 20",
+    "matmul_128": "Matmul FP64 · 128×128",
+    "binary_trees_14": "Binary Trees · prof. 14",
+    "storage_7": "Storage AWFY · prof. 7 × 5",
+    "base64_16k_x40": "Base64 · 16 KiB × 40",
+    "csv_agg_25000": "CSV ETL · 25.000 filas",
 }
 BUILD_KINDS = {
     "release_rebuild": "Binario release",
@@ -80,6 +89,8 @@ def runtime_tables(result, keys):
     timing_rows = []
     memory_rows = []
     for key, name in CASES.items():
+        if key not in result["runtime"]:
+            continue
         medians = []
         rss = []
         for engine in keys:
@@ -88,13 +99,15 @@ def runtime_tables(result, keys):
                 medians.append((engine, "—<small>no soportado</small>"))
                 rss.append((engine, "—"))
             else:
-                medians.append((engine, f'{number(stats["p50_ms"])}<small>{number(stats["p95_ms"])}</small>'))
+                std = stats.get("stddev_ms")
+                std_label = f' ±{number(std)}' if std is not None else ''
+                medians.append((engine, f'{number(stats["p50_ms"])}<small>p95 {number(stats["p95_ms"])}{std_label}</small>'))
                 rss.append((engine, number(stats["p50_rss_bytes"] / 2**20)))
         timing_rows.append((name, medians))
         memory_rows.append((name, rss))
     headings = ["Carga", *(NAMES[key] for key in keys)]
     return (
-        table("Latencia en milisegundos · mediana arriba y p95 debajo", headings, timing_rows),
+        table("Latencia en milisegundos · mediana arriba y p95 ± stddev debajo", headings, timing_rows),
         table("Mediana del RSS pico en MiB por proceso", headings, memory_rows),
     )
 
@@ -102,29 +115,38 @@ def runtime_tables(result, keys):
 def build_tables(result, keys):
     edit_rows = []
     size_rows = []
+    size_workloads = ("startup", "json", "ledger", "nbody", "mandelbrot", "sieve", "matmul", "binary_trees", "storage", "base64", "csv_agg")
+    active_size_workloads = [
+        w for w in size_workloads
+        if any(
+            (w in (result.get("java_class_bytes") or {})) or (w in (result.get("binary_bytes", {}).get(k) or {}))
+            for k in keys
+        )
+    ]
     for key in keys:
-        edit = result["edited_cli"][key]
-        cold = result["cold_json_build_ms"].get(key)
-        edit_rows.append((NAMES[key], [
-            ("", BUILD_KINDS[edit["kind"]]),
-            (key, number(edit["p50_ms"])),
-            ("", number(cold) if cold is not None else "—"),
-        ]))
+        edit = result.get("edited_cli", {}).get(key)
+        cold = result.get("cold_json_build_ms", {}).get(key)
+        if edit is not None:
+            edit_rows.append((NAMES[key], [
+                ("", BUILD_KINDS[edit["kind"]]),
+                (key, number(edit["p50_ms"])),
+                ("", number(cold) if cold is not None else "—"),
+            ]))
         if key == "java":
-            sizes = result["java_class_bytes"]
+            sizes = result.get("java_class_bytes")
             artifact = "Archivos .class"
         else:
-            sizes = result["binary_bytes"].get(key)
+            sizes = result.get("binary_bytes", {}).get(key)
             artifact = "Ejecutable nativo" if sizes else "Script con runtime"
         cells = [("", artifact)]
-        for workload in ("startup", "json", "ledger"):
+        for workload in active_size_workloads:
             cells.append((key, number(sizes[workload] / 1024, 1) if (sizes and workload in sizes) else "—"))
         size_rows.append((NAMES[key], cells))
     return (
         table("Sondas de compilación y verificación",
               ["Lenguaje", "Operación", "Edición p50 (ms)", "JSON frío (ms)"], edit_rows),
         table("Tamaño de los artefactos producidos en KiB",
-              ["Lenguaje", "Artefacto", "CLI", "JSON", "Rollback"], size_rows),
+              ["Lenguaje", "Artefacto", *active_size_workloads], size_rows),
     )
 
 
@@ -133,14 +155,17 @@ def baseline_summary(result):
         return ""
     rows = []
     for key, name in CASES.items():
+        if key not in result["runtime"] or "wysna_baseline" not in result["runtime"][key]:
+            continue
         previous = result["runtime"][key]["wysna_baseline"]["p50_ms"]
         current = result["runtime"][key]["wysna"]["p50_ms"]
         rows.append((name, [("", number(previous)), ("wysna", number(current)),
                             ("", f"{number(current / previous)}×")]))
-    prior_edit = result["edited_cli"]["wysna_baseline"]["p50_ms"]
-    edit = result["edited_cli"]["wysna"]["p50_ms"]
-    rows.append(("Recompilar CLI editado", [("", number(prior_edit)), ("wysna", number(edit)),
-                                          ("", f"{number(edit / prior_edit)}×")]))
+    if "wysna_baseline" in result.get("edited_cli", {}):
+        prior_edit = result["edited_cli"]["wysna_baseline"]["p50_ms"]
+        edit = result["edited_cli"]["wysna"]["p50_ms"]
+        rows.append(("Recompilar CLI editado", [("", number(prior_edit)), ("wysna", number(edit)),
+                                              ("", f"{number(edit / prior_edit)}×")]))
     return table("SDK de referencia y candidato en la misma corrida · medianas en ms",
                  ["Medida", "Referencia", "Candidato", "Candidato / referencia"], rows)
 

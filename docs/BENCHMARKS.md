@@ -123,13 +123,48 @@ Per-domain progression (`pass@1` / `pass@3` / `resolved`):
 
 ---
 
+## 5.1 Eight-Language Extended Suite (AWFY + CLBG + LangArena, 2026-12-01, 0 AI Tokens)
+
+Following Phase A (`stdlib` P1 + P2 + P3 merged at `0cdd0d5`), an expanded cross-language performance campaign was run on the same Apple M3 host (`15` recorded runs + `3` warmups per workload, `5` build samples, `0` AI tokens spent) adding **C (`clang -O3`)** as the native ceiling, **`stddev_ms`**, and 8 checksum-verified algorithmic/memory/parsing workloads (`mandelbrot_401`, `sieve_100k_x20`, `matmul_128`, `nbody_500k`, `binary_trees_14`, `storage_7`, `base64_16k_x40`, `csv_agg_25000`) alongside `startup`, `json`, and `ledger`.
+
+### Runtime Matrix (`p50_ms` across 15 runs, deterministic checksums verified)
+
+| Workload | C (`clang -O3`) | Wysna Native (`-O2`) | ZeroLang `v0.3.4` | Rust (`opt-level=3`) | Go | Python `3.14` | Node `v26.8` | Java `25` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `startup` | `2.318` | `2.664` | `2.696` | `2.624` | `3.617` | `19.667` | `31.927` | `24.312` |
+| `json_1000` | — | `2.760` | — | `2.892` | `4.019` | `24.107` | `30.893` | `62.213` |
+| `json_10000` | — | `7.067` | — | `4.006` | `7.411` | `31.482` | `35.218` | `93.713` |
+| `ledger_1000` | — | `3.074` | — | `3.129` | `4.002` | `20.109` | `32.693` | `32.299` |
+| `ledger_20000` | — | `5.850` | — | `5.381` | `7.014` | `26.755` | `50.029` | `54.537` |
+| `mandelbrot_401` | `9.261` | `10.418` | — | `10.286` | `10.496` | `453.042` | `37.232` | `34.938` |
+| `sieve_100k_x20` | `4.749` | `11.167` | `22.088` | `5.199` | `6.893` | `162.272` | `37.736` | `31.928` |
+| `matmul_128` | `2.534` | `7.835` | — | `2.778` | `4.334` | `140.365` | `33.327` | `29.863` |
+| `nbody_500k` | `15.188` | `480.383` | — | `14.870` | `21.507` | `2440.392` | `59.670` | `54.268` |
+| `binary_trees_14` | `40.565` | `420.703` | — | `46.510` | `27.477` | `312.196` | `50.700` | `43.688` |
+| `storage_7` | `4.560` | `20.483` | — | `3.862` | `4.856` | `39.477` | `30.590` | `23.792` |
+| `base64_16k_x40` | `3.026` | `26.872` | `19.780` | `3.670` | `4.055` | `22.046` | `31.063` | `35.065` |
+| `csv_agg_25000` | `3.549` | `61.590` | — | `3.748` | `6.700` | `29.509` | `35.055` | `38.723` |
+
+### Key Takeaways & Next Compiler Optimization Targets
+- **Close to C/Rust on process startup, JSON, ledger, and pure scalar loops (`mandelbrot_401`):** Wysna Native (`10.418 ms`) matches `rust` (`10.286 ms`) and `go` (`10.496 ms`), beats Python (`453.042 ms`), Node (`37.232 ms`), and Java (`34.938 ms`), and sits within ~12% of `clang -O3` (`9.261 ms`). Resident RSS (`1.61–11.80 MiB`) and standalone binaries (`88.8–162.2 KiB`) stay compact.
+- **ZeroLang `v0.3.4` capability envelope:** Excels in build/diagnostic CLI latency (`24.83 ms` edited build, `8.33 ms` diagnostics) and tiny binaries (`16.2–52.8 KiB`), runs integer bounded-stack suites (`startup`, `sieve_100k_x20` at `22.088 ms`, `base64_16k_x40` at `19.780 ms`), and leaves `f64` locals and dynamic heap workloads unimplemented (`BLD004` / no heap allocator).
+- **Measured bottlenecks to target next in Wysna:**
+  1. **Scalar/struct field update CoW overhead (`nbody_500k` at `480.383 ms` vs C `15.188 ms`):** Mutable object field mutations (`Body` kinematics inside the 500k outer loop) go through ARC retain/release/property-slot dispatch rather than unboxed struct/in-place register scalarization.
+  2. **Recursive heap allocation (`binary_trees_14` at `420.703 ms` vs Go `27.477 ms` / C `40.565 ms`):** Frequent short-lived tree-node `calloc` + ARC traffic motivates arena/bump pools or reuse analysis.
+  3. **Substring/slice & byte-loop overhead (`csv_agg_25000` at `61.590 ms`, `base64_16k_x40` at `26.872 ms`):** Scanning slices without intermediate string allocations or exposing zero-copy byte-span loops will close most of the gap with C/Rust (`3.0–3.7 ms`).
+
+---
+
 ## 6. Reproducing Locally
 
 ```sh
 # 1. Cross-language runtime, build, and diagnostic latency benchmark
-# Pass --no-zero to skip ZeroLang even if 'zero' is installed, or --zero /path/to/zero
+# Pass --workloads=core or a comma-separated subset to focus specific cases;
+# pass --no-zero or --no-c to skip ZeroLang or C even when installed.
 python3 bench/cross_language/run.py \
+  --workloads=all \
   --wysna /path/to/wysna-native-sdk/bin/wysna \
+  --cc /usr/bin/clang \
   --jackson /path/to/jackson-core-2.21.5.jar \
   --output bench/cross_language/results-local.json
 

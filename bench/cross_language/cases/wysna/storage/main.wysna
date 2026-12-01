@@ -1,0 +1,54 @@
+import "std/parse" as parse
+
+class SNode {
+    pub children: list[SNode]
+
+    pub fn init(children: list[SNode]) {
+        this.children = children
+    }
+}
+
+class SeedBox {
+    pub seed: int
+
+    pub fn init(seed: int) {
+        this.seed = seed
+    }
+}
+
+fn build_tree(depth: int, state: SeedBox) -> SNode {
+    state.seed = (state.seed * 1309 + 13849) % 65536
+    if depth <= 0 {
+        let empty: list[SNode] = []
+        return SNode(empty)
+    }
+    let mut kids: list[SNode] = []
+    for _i in 0..4 {
+        kids.append(build_tree(depth - 1, state))
+    }
+    return SNode(kids)
+}
+
+fn count_tree(node: SNode) -> int {
+    let mut total = 1
+    for child in node.children {
+        total = total + count_tree(child)
+    }
+    return total
+}
+
+fn main() {
+    let argv = args()
+    let mut depth = 7
+    let mut rounds = 5
+    if len(argv) > 1 { depth = parse.parse_int(argv[1]) else err { 7 } }
+    if len(argv) > 2 { rounds = parse.parse_int(argv[2]) else err { 5 } }
+    let state = SeedBox(74755)
+    let mut total = 0
+    for _r in 0..rounds {
+        let t = build_tree(depth, state)
+        total = total + count_tree(t)
+    }
+    print(total)
+}
+main()

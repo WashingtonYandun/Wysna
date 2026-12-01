@@ -1,0 +1,96 @@
+import "std/math" as math
+import "std/parse" as parse
+
+class Body {
+    pub x: float
+    pub y: float
+    pub z: float
+    pub vx: float
+    pub vy: float
+    pub vz: float
+    pub mass: float
+
+    pub fn init(x: float, y: float, z: float, vx: float, vy: float, vz: float, mass: float) {
+        this.x = x this.y = y this.z = z
+        this.vx = vx this.vy = vy this.vz = vz
+        this.mass = mass
+    }
+}
+
+fn energy(bodies: list[Body]) -> float {
+    let mut e = 0.0
+    for i in 0..5 {
+        let bi = bodies[i]
+        e = e + 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz)
+        for j in (i + 1)..5 {
+            let bj = bodies[j]
+            let dx = bi.x - bj.x
+            let dy = bi.y - bj.y
+            let dz = bi.z - bj.z
+            let dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            e = e - (bi.mass * bj.mass) / dist
+        }
+    }
+    return e
+}
+
+fn main() {
+    let argv = args()
+    let mut n = 500000
+    if len(argv) > 1 {
+        n = parse.parse_int(argv[1]) else err { 500000 }
+    }
+    let pi = 3.141592653589793
+    let sm = 4.0 * pi * pi
+    let dy = 365.24
+    let bodies: list[Body] = [
+        Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, sm),
+        Body(4.84143144246472090, -1.16032004402742839, -0.103622044471123109, 0.00166007664274403694 * dy, 0.00769901118419740425 * dy, -0.0000690460016972063023 * dy, 0.000954791938424326609 * sm),
+        Body(8.34336671824457987, 4.12479856412430479, -0.403523417114321381, -0.00276742510726862411 * dy, 0.00499852801234917238 * dy, 0.0000230417297573763929 * dy, 0.000285885980666130812 * sm),
+        Body(12.8943695621391310, -15.1111514016986312, -0.223307578892655734, 0.00296460137564761618 * dy, 0.00237847173959480950 * dy, -0.0000296589568540237556 * dy, 0.0000436624404335156298 * sm),
+        Body(15.3796971148509165, -25.9193146099879641, 0.179258772950371181, 0.00268067772490389322 * dy, 0.00162824170038242295 * dy, -0.0000951592254519715870 * dy, 0.0000515138902046611451 * sm),
+    ]
+    let mut px = 0.0
+    let mut py = 0.0
+    let mut pz = 0.0
+    for i in 0..5 {
+        px = px + bodies[i].vx * bodies[i].mass
+        py = py + bodies[i].vy * bodies[i].mass
+        pz = pz + bodies[i].vz * bodies[i].mass
+    }
+    bodies[0].vx = -px / sm
+    bodies[0].vy = -py / sm
+    bodies[0].vz = -pz / sm
+    let e0 = energy(bodies)
+    let dt = 0.01
+    for _step in 0..n {
+        for i in 0..5 {
+            let bi = bodies[i]
+            for j in (i + 1)..5 {
+                let bj = bodies[j]
+                let dx = bi.x - bj.x
+                let dy_ = bi.y - bj.y
+                let dz = bi.z - bj.z
+                let d2 = dx * dx + dy_ * dy_ + dz * dz
+                let mag = dt / (d2 * math.sqrt(d2))
+                let mi = bj.mass * mag
+                let mj = bi.mass * mag
+                bi.vx = bi.vx - dx * mi
+                bi.vy = bi.vy - dy_ * mi
+                bi.vz = bi.vz - dz * mi
+                bj.vx = bj.vx + dx * mj
+                bj.vy = bj.vy + dy_ * mj
+                bj.vz = bj.vz + dz * mj
+            }
+        }
+        for i in 0..5 {
+            let b = bodies[i]
+            b.x = b.x + dt * b.vx
+            b.y = b.y + dt * b.vy
+            b.z = b.z + dt * b.vz
+        }
+    }
+    let e1 = energy(bodies)
+    print(int(math.round(e0 * 1000000000.0)), int(math.round(e1 * 1000000000.0)))
+}
+main()

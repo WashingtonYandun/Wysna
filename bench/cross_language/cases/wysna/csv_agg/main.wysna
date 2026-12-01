@@ -1,0 +1,30 @@
+import "std/csv" as csv
+import "std/parse" as parse
+
+fn main() {
+    let argv = args()
+    if len(argv) < 2 { exit(2) return }
+    let text = read_file(argv[1]) else err { exit(2) return }
+    let rows = csv.parse(text) else err { exit(2) return }
+    let mut accepted = 0
+    let mut na = 0
+    let mut eu = 0
+    let mut apac = 0
+    let mut latam = 0
+    for i in 1..len(rows) {
+        let row = rows[i]
+        if len(row) < 5 { continue }
+        let id = parse.parse_int(row[0]) else err { -1 }
+        if id > 0 and row[4] == "true" {
+            let units = parse.parse_int(row[3]) else err { 0 }
+            accepted = accepted + 1
+            let reg = row[1]
+            if reg == "NA" { na = na + units }
+            elif reg == "EU" { eu = eu + units }
+            elif reg == "APAC" { apac = apac + units }
+            elif reg == "LATAM" { latam = latam + units }
+        }
+    }
+    print(accepted, na, eu, apac, latam)
+}
+main()

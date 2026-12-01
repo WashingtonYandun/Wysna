@@ -1,0 +1,53 @@
+import "std/parse" as parse
+
+class TreeNode {
+    pub left: TreeNode?
+    pub right: TreeNode?
+
+    pub fn init(left: TreeNode?, right: TreeNode?) {
+        this.left = left
+        this.right = right
+    }
+}
+
+fn make_tree(depth: int) -> TreeNode {
+    if depth <= 0 { return TreeNode(None, None) }
+    return TreeNode(Some(make_tree(depth - 1)), Some(make_tree(depth - 1)))
+}
+
+fn check_tree(node: TreeNode) -> int {
+    let mut sum = 1
+    match node.left {
+        Some(l) => { sum = sum + check_tree(l) },
+        None => {},
+    }
+    match node.right {
+        Some(r) => { sum = sum + check_tree(r) },
+        None => {},
+    }
+    return sum
+}
+
+fn main() {
+    let argv = args()
+    let mut max_depth = 14
+    if len(argv) > 1 {
+        max_depth = parse.parse_int(argv[1]) else err { 14 }
+    }
+    let min_depth = 4
+    let long_lived = make_tree(max_depth)
+    let mut total_check = 0
+    let mut depth = min_depth
+    while depth <= max_depth {
+        let shift = max_depth - depth + min_depth
+        let mut iterations = 1
+        for _s in 0..shift { iterations = iterations * 2 }
+        for _i in 0..iterations {
+            let t = make_tree(depth)
+            total_check = total_check + check_tree(t)
+        }
+        depth = depth + 2
+    }
+    print(check_tree(long_lived), total_check)
+}
+main()

@@ -1,0 +1,10 @@
+[package]
+name = "base64"
+version = "0.1.0"
+license = "MIT"
+
+[targets.cli]
+kind = "exe"
+main = "src/main.0"
+defaultTarget = "host"
+releaseProfile = "release-fast"
