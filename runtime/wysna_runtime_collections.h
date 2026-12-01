@@ -6,12 +6,48 @@
 #endif
 
 /* Containers: List, Dict, Tuple, Struct */
+static inline WListBuf* wysna_alloc_list_buf(uint8_t* out_flags) {
+    *out_flags = 0;
+#if !defined(WYSNA_HAS_ASAN)
+    if (W_LIKELY(wysna_runtime_context.quotas_initialized &&
+                 !wysna_runtime_context.multi_threaded &&
+                 wysna_runtime_context.max_heap_bytes == 0)) {
+        *out_flags = W_LIST_FLAG_POOLED;
+        if (wysna_runtime_context.list_freelist) {
+            WListBuf* b = wysna_runtime_context.list_freelist;
+            wysna_runtime_context.list_freelist = (WListBuf*)(uintptr_t)b->data;
+            return b;
+        }
+        WListSlab* slab = wysna_runtime_context.list_slabs;
+        size_t header_size = ((sizeof(WListSlab) + sizeof(WVal) - 1) / sizeof(WVal)) * sizeof(WVal);
+        if (!slab || slab->used >= slab->cap) {
+            slab = (WListSlab*)malloc(header_size + sizeof(WListBuf) * (size_t)WYSNA_LIST_SLAB_CAP);
+            if (!slab) wysna_runtime_fail_unlocated("W4003", "Out of memory");
+            slab->next = wysna_runtime_context.list_slabs;
+            slab->used = 0;
+            slab->cap = WYSNA_LIST_SLAB_CAP;
+            wysna_runtime_context.list_slabs = slab;
+        }
+        return (WListBuf*)((char*)slab + header_size) + (slab->used++);
+    }
+#endif
+    return (WListBuf*)wysna_alloc_safe(sizeof(WListBuf));
+}
+
 WYSNA_RT_FN WVal wysna_make_list(int32_t count, const WVal* elems) {
-    WListBuf* b = (WListBuf*)wysna_alloc_safe(sizeof(WListBuf));
+    uint8_t flags = 0;
+    WListBuf* b = wysna_alloc_list_buf(&flags);
     b->refcount = 1;
     b->len = count;
-    b->cap = count > 4 ? count : 4;
     b->scalar_only = true;
+    b->flags = flags;
+    if (count == 0) {
+        b->cap = 0;
+        b->data = NULL;
+        wysna_mem_on_alloc();
+        return wysna_make_hi_ptr(WVAL_HI_LIST, b);
+    }
+    b->cap = count > 4 ? count : 4;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (int32_t i = 0; i < count; i++) {
@@ -32,6 +68,7 @@ static inline WListBuf* wysna_new_byte_buffer(int32_t count) {
     buffer->len = count;
     buffer->cap = count > 4 ? count : 4;
     buffer->scalar_only = WYSNA_LIST_PACKED_U8;
+    buffer->flags = 0;
     buffer->data = (WVal*)wysna_alloc_safe((size_t)buffer->cap);
     wysna_mem_on_alloc();
     return buffer;
@@ -55,7 +92,7 @@ WYSNA_RT_FN WVal wysna_pack_u8_owned(WVal value) {
 }
 
 WYSNA_RT_FN WVal wysna_list_slice(const WListBuf* input, int32_t start, int32_t count) {
-    if (!wysna_list_is_u8(input)) return wysna_make_list(count, input->data + start);
+    if (!wysna_list_is_u8(input)) return wysna_make_list(count, count > 0 ? input->data + start : NULL);
     WListBuf* output = wysna_new_byte_buffer(count);
     if (count > 0) memcpy(output->data, (const uint8_t*)input->data + start, (size_t)count);
     return wysna_make_hi_ptr(WVAL_HI_LIST, output);
@@ -87,6 +124,7 @@ WYSNA_RT_FN WVal wysna_make_range(WVal start, WVal end, bool inclusive) {
     b->len = count;
     b->cap = count > 4 ? count : 4;
     b->scalar_only = true;
+    b->flags = 0;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (int32_t i = 0; i < count; i++) {
@@ -280,6 +318,10 @@ WYSNA_RT_FN WVal wysna_make_object_static(const char* name, int32_t count, const
         st->vals[i] = wysna_is_immediate(vals[i]) ? vals[i] : wysna_clone_heap(vals[i]);
     }
     return wysna_make_hi_ptr(WVAL_HI_OBJECT, st);
+}
+
+WYSNA_RT_FN WVal wysna_make_object_static_slow(const char* name, int32_t count, const char* const* keys, const WVal* vals) {
+    return wysna_make_object_static(name, count, keys, vals);
 }
 
 /* Default non-optional weak fields are independent expired handles. */

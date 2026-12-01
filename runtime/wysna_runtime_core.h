@@ -41,6 +41,7 @@ typedef struct {
     int32_t len;
     int32_t cap;
     uint8_t scalar_only;
+    uint8_t flags;
     WVal* data;
 } WListBuf;
 
@@ -56,7 +57,9 @@ typedef struct {
 
 #define WYSNA_STRUCT_SLAB_CAP 2048
 #define WYSNA_ENUM_SLAB_CAP 4096
+#define WYSNA_LIST_SLAB_CAP 2048
 #define W_STRUCT_FLAG_POOLED 1u
+#define W_LIST_FLAG_POOLED 1u
 
 static inline size_t wysna_dict_bucket_bytes(int32_t capacity) {
     return (sizeof(int32_t) + sizeof(uint8_t)) * (size_t)capacity;
@@ -211,6 +214,12 @@ typedef struct WEnumSlab {
     int32_t cap;
 } WEnumSlab;
 
+typedef struct WListSlab {
+    struct WListSlab* next;
+    int32_t used;
+    int32_t cap;
+} WListSlab;
+
 typedef struct WysnaRuntimeContext {
     WStringLiteral* string_literals;
 #ifdef W_STRING_METRICS
@@ -230,6 +239,7 @@ typedef struct WysnaRuntimeContext {
     int64_t cow_allocated_bytes;
     int64_t steps_executed;
     int64_t max_steps;
+    int64_t step_quota_gate;
     int64_t heap_bytes_allocated;
     int64_t max_heap_bytes;
     int64_t active_workers;
@@ -255,6 +265,8 @@ typedef struct WysnaRuntimeContext {
     WEnumBuf* enum_freelist;
     WStructSlab* struct_slabs;
     WStructBuf* struct_freelist;
+    WListSlab* list_slabs;
+    WListBuf* list_freelist;
 } WysnaRuntimeContext;
 
 WYSNA_RT_FN int64_t wysna_collect_cycles(void);
@@ -682,9 +694,11 @@ WYSNA_RT_FN void wysna_init_quotas(void) {
     if (wysna_runtime_context.max_heap_bytes > 0 || (collect_env && strcmp(collect_env, "1") == 0)) {
         wysna_runtime_context.cycle_collection_enabled = true;
     }
+    wysna_runtime_context.step_quota_gate =
+        wysna_runtime_context.max_steps > 0 ? wysna_runtime_context.max_steps : -1;
 }
 
-static inline void wysna_step_tick(void) {
+WYSNA_RT_FN void wysna_step_tick_slow(void) {
     if (!wysna_runtime_context.quotas_initialized) wysna_init_quotas();
     if (wysna_runtime_context.max_steps > 0) {
         int64_t steps = wysna_atomic_add_i64(&wysna_runtime_context.steps_executed, 1);
@@ -692,6 +706,12 @@ static inline void wysna_step_tick(void) {
             wysna_runtime_fail("W4004", "Execution step quota exceeded (limit: %" PRId64 " steps)",
                                wysna_runtime_context.max_steps);
         }
+    }
+}
+
+static inline void wysna_step_tick(void) {
+    if (W_UNLIKELY(wysna_runtime_context.step_quota_gate >= 0)) {
+        wysna_step_tick_slow();
     }
 }
 
@@ -791,6 +811,12 @@ WYSNA_RT_FN void wysna_runtime_cleanup_impl(bool verify_live_objects) {
         wysna_runtime_context.struct_slabs = next_slab;
     }
     wysna_runtime_context.struct_freelist = NULL;
+    while (wysna_runtime_context.list_slabs) {
+        WListSlab* next_slab = wysna_runtime_context.list_slabs->next;
+        free(wysna_runtime_context.list_slabs);
+        wysna_runtime_context.list_slabs = next_slab;
+    }
+    wysna_runtime_context.list_freelist = NULL;
     const char* stats_env = getenv("WYSNA_MEM_STATS");
     if (stats_env && strcmp(stats_env, "1") == 0) {
         fprintf(stderr, "[WYSNA_MEM_STATS] alloc=%" PRId64 " free=%" PRId64 " retain=%" PRId64 " release=%" PRId64 " live=%" PRId64 "\n",

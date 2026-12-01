@@ -206,6 +206,57 @@ Following the baseline suite in Section 5.1, three optimization waves were execu
 
 ---
 
+## 5.3 Post-Optimization Results (Wave 4, 2026-12-01, 0 AI Tokens)
+
+Wave 4 targeted the remaining CPU, recursion, and container bottlenecks in both runtime/SDK inline ABI and MIR-to-C99 codegen without relaxing any safety check (`W4002` bounds traps, `W4003` slot/container checks, `W4004` step quotas, `INT32_MAX` refcount overflow guards, ASan/UBSan fallbacks, `WYSNA_MEM_CHECK=1`, `WYSNA_COLLECT_CYCLES=1`, or CoW snapshot isolation):
+
+- **Single-branch step-quota gate (`wysna_step_tick` + `step_quota_gate`):** Keeps exact `W4004` quota enforcement across tight loops and recursive functions via `wysna_step_tick_slow()`, eliminating redundant atomic/branch checks on unlimited runs.
+- **Direct `std/math` inlining + duplicate extern suppression:** Dispatches all 23 `std/math` functions straight to `static inline` `<math.h>` helpers without pushing stack frames or double-wrapping calls.
+- **`WListSlab` + freelist pooling & typed `list` accessors/mutators:** Pools `WListBuf` headers, skips heap backing allocation on empty `[]`, adds `static inline` `wysna_list_set_{float,int,bool}_at` and `wysna_list_get_owned_at` with tight unsigned bounds checks and CoW detach preservation, and adds single-threaded unmonitored inline fast paths in `wysna_sdk_abi.h` for `wysna_make_object_static`, `wysna_enum_payload`, `wysna_release_graph` (switch dispatch + tail chaining + hoisted frame), and `wysna_is_none` / `wysna_peek_optional`.
+- **Generalized intra-block `tmp = clone(src)` elision & single-pass irrefutable pattern checks:** Extends clone elision cleanly to borrowed synchronous `call` arguments, `load_field`, `tuple_get`, `test`, readonly `runtime` ops, and `class` field stores with strict CoW interference guards on mutable containers; skips redundant child unwrapping for wildcard/binding-only pattern checks in `src/mir/Lowering.py`.
+
+### Before vs After Wave 4 on Apple M3 (`p50_ms` across 15 runs + 3 warmups, checksums verified)
+
+| Workload | Baseline (`p50_ms`) | After W1–3 (`p50_ms`) | After W4 (`p50_ms`) | Speedup vs Baseline | Speedup vs W1–3 | Stddev W4 (`ms`) | RSS Baseline → W4 (`MiB`) | Binary Baseline → W4 (`KiB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `startup` | `2.664` | `2.695` | `2.538` | **`1.05×`** | `1.06×` | `0.164` | `1.61` → `1.62` | `88.8` → `89.3` |
+| `json_1000` | `2.760` | `2.571` | `2.734` | `1.01×` | `0.94×` | `0.250` | `2.25` → `2.23` | `162.2` → `162.9` |
+| `json_10000` | `7.067` | `5.958` | `5.862` | **`1.21×`** | `1.02×` | `0.224` | `5.38` → `5.45` | `162.2` → `162.9` |
+| `ledger_1000` | `3.074` | `2.532` | `2.376` | **`1.29×`** | `1.07×` | `0.154` | `2.00` → `2.03` | `127.4` → `127.5` |
+| `ledger_20000` | `5.850` | `4.928` | `4.832` | **`1.21×`** | `1.02×` | `0.250` | `5.97` → `5.72` | `127.4` → `127.5` |
+| `mandelbrot_401` | `10.418` | `10.464` | `10.031` | **`1.04×`** | `1.04×` | `0.255` | `1.64` → `1.62` | `124.4` → `107.9` (`-13%`) |
+| `sieve_100k_x20` | `11.167` | `11.457` | `9.997` | **`1.12×`** | `1.15×` | `0.166` | `2.50` → `2.53` | `90.0` → `106.5` |
+| `matmul_128` | `7.835` | `7.927` | `6.221` | **`1.26×`** | **`1.27×`** | `0.334` | `2.34` → `2.34` | `126.0` → `109.1` (`-13%`) |
+| `nbody_500k` | `480.383` | `133.071` | `65.409` | **`7.34×`** | **`2.03×`** | `0.885` | `1.67` → `1.69` | `126.0` → `108.9` (`-14%`) |
+| `binary_trees_14` | `420.703` | `231.147` | `136.005` | **`3.09×`** | **`1.70×`** | `0.953` | `11.80` → `9.44` (`-20%`) | `125.4` → `108.8` (`-13%`) |
+| `storage_7` | `20.483` | `14.901` | `9.814` | **`2.09×`** | **`1.52×`** | `0.149` | `5.42` → `4.38` (`-19%`) | `125.9` → `109.1` (`-13%`) |
+| `base64_16k_x40` | `26.872` | `9.814` | `9.646` | **`2.79×`** | `1.02×` | `0.197` | `2.27` → `2.27` | `125.8` → `109.8` (`-13%`) |
+| `csv_agg_25000` | `61.590` | `13.921` | `13.238` | **`4.65×`** | `1.05×` | `0.283` | `7.20` → `7.17` | `142.7` → `126.7` (`-11%`) |
+
+### Post-Wave 4 8-Language Matrix (`p50_ms` across 15 runs)
+
+| Workload | C (`clang -O3`) | Rust (`opt-level=3`) | ZeroLang `v0.3.4` | Wysna Native (W4) | Go `1.27` | Node `v26.8` | Java `25` | Python `3.14` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `startup` | `2.045` | `2.234` | `2.466` | `2.538` | `3.129` | `27.393` | `19.563` | `16.437` |
+| `json_1000` | — | `2.692` | — | `2.734` | `3.730` | `28.320` | `56.409` | `22.001` |
+| `json_10000` | — | `3.495` | — | `5.862` | `6.228` | `30.199` | `64.614` | `25.439` |
+| `ledger_1000` | — | `2.351` | — | `2.376` | `3.416` | `28.838` | `26.198` | `16.869` |
+| `ledger_20000` | — | `4.452` | — | `4.832` | `5.341` | `35.465` | `37.461` | `22.211` |
+| `mandelbrot_401` | `9.099` | `10.319` | — | `10.031` | `10.305` | `36.986` | `33.963` | `439.250` |
+| `sieve_100k_x20` | `4.498` | `5.068` | `21.819` | `9.997` | `6.895` | `35.686` | `31.128` | `163.758` |
+| `matmul_128` | `2.581` | `2.782` | — | `6.221` | `4.278` | `32.793` | `29.647` | `137.849` |
+| `nbody_500k` | `14.801` | `14.463` | — | `65.409` | `21.003` | `59.140` | `51.416` | `2405.485` |
+| `binary_trees_14` | `40.507` | `46.397` | — | `136.005` | `27.576` | `50.267` | `41.417` | `311.383` |
+| `storage_7` | `4.476` | `3.734` | — | `9.814` | `4.904` | `30.343` | `23.213` | `38.841` |
+| `base64_16k_x40` | `2.828` | `3.657` | `19.684` | `9.646` | `3.907` | `30.433` | `34.378` | `21.232` |
+| `csv_agg_25000` | `3.631` | `3.768` | — | `13.238` | `6.603` | `34.637` | `37.704` | `29.159` |
+
+### Build & Diagnostic Latency Summary (Post-W4)
+- **Cold JSON build:** Wysna `2265 ms` (`2.00×` faster than Rust `4542 ms`, `1.16×` faster than Go `2623 ms`; Java `529 ms`).
+- **Diagnostic latency (`check --output-format=json-v1`):** Wysna `16.52 ms` (`4.11 MiB` RSS) — `3.63×` faster than C `59.97 ms`, `12.48×` faster than Go `206.16 ms`, `14.97×` faster than Java `247.37 ms`, `18.21×` faster than Rust `300.86 ms` (ZeroLang `8.36 ms`).
+
+---
+
 ## 6. Reproducing Locally
 
 ```sh

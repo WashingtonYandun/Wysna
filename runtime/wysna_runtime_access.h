@@ -240,7 +240,7 @@ static inline WVal wysna_list_iteration_get_owned_at(WVal value, int32_t index,
 static inline int64_t wysna_list_get_int_at(WVal obj, int64_t idx,
                                             const char* file, int32_t line, int32_t col) {
     WListBuf* b = wysna_as_list(obj);
-    if (W_UNLIKELY(!b || idx < 0 || idx >= b->len)) {
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
         wysna_runtime_set_position(file, line, col);
         wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
     }
@@ -250,21 +250,31 @@ static inline int64_t wysna_list_get_int_at(WVal obj, int64_t idx,
 static inline double wysna_list_get_float_at(WVal obj, int64_t idx,
                                              const char* file, int32_t line, int32_t col) {
     WListBuf* b = wysna_as_list(obj);
-    if (W_UNLIKELY(!b || idx < 0 || idx >= b->len)) {
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
         wysna_runtime_set_position(file, line, col);
         wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
     }
-    return wysna_as_float(wysna_list_load(b, (int32_t)idx));
+    return wysna_as_float(b->data[(int32_t)idx]);
 }
 
 static inline bool wysna_list_get_bool_at(WVal obj, int64_t idx,
                                           const char* file, int32_t line, int32_t col) {
     WListBuf* b = wysna_as_list(obj);
-    if (W_UNLIKELY(!b || idx < 0 || idx >= b->len)) {
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
         wysna_runtime_set_position(file, line, col);
         wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
     }
     return wysna_as_bool(wysna_list_load(b, (int32_t)idx));
+}
+
+static inline WVal wysna_list_get_owned_at(WVal obj, int64_t idx,
+                                           const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(obj);
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
+        wysna_runtime_set_position(file, line, col);
+        wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
+    }
+    return wysna_clone(wysna_list_load(b, (int32_t)idx));
 }
 
 static inline int64_t wysna_list_iteration_get_int_at(WVal value, int32_t index,
@@ -316,9 +326,7 @@ static inline void wysna_obj_field_set_float_at(WVal object, int32_t index, doub
     WStructBuf* st = wysna_as_struct(object);
     if (W_UNLIKELY(!st || index < 0 || index >= st->len))
         wysna_runtime_fail("W4003", "Invalid physical field destination");
-    WVal old = st->vals[index];
     st->vals[index] = wysna_float(value);
-    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
 }
 
 static inline void wysna_obj_field_set_int_at(WVal object, int32_t index, int64_t value) {
@@ -334,9 +342,7 @@ static inline void wysna_obj_field_set_bool_at(WVal object, int32_t index, bool 
     WStructBuf* st = wysna_as_struct(object);
     if (W_UNLIKELY(!st || index < 0 || index >= st->len))
         wysna_runtime_fail("W4003", "Invalid physical field destination");
-    WVal old = st->vals[index];
     st->vals[index] = wysna_bool(value);
-    if (W_UNLIKELY(!wysna_is_immediate(old))) wysna_release(old);
 }
 
 static inline WVal wysna_not(WVal value) { return wysna_bool(!wysna_as_bool(value)); }
@@ -434,6 +440,39 @@ static inline void wysna_list_set_at(WVal* list_val, int64_t idx, WVal owned_val
         return;
     }
     wysna_list_set_slow_at(list_val, idx, owned_val, file, line, col);
+}
+
+static inline void wysna_list_set_float_at(WVal* list_val, int64_t idx, double value,
+                                           const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(*list_val);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1 &&
+                 (uint64_t)idx < (uint64_t)b->len)) {
+        b->data[(int32_t)idx] = wysna_float(value);
+        return;
+    }
+    wysna_list_set_slow_at(list_val, idx, wysna_float(value), file, line, col);
+}
+
+static inline void wysna_list_set_int_at(WVal* list_val, int64_t idx, int64_t value,
+                                         const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(*list_val);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1 &&
+                 (uint64_t)idx < (uint64_t)b->len && wysna_int_fits_48(value))) {
+        b->data[(int32_t)idx] = wysna_int_inline(value);
+        return;
+    }
+    wysna_list_set_slow_at(list_val, idx, wysna_int(value), file, line, col);
+}
+
+static inline void wysna_list_set_bool_at(WVal* list_val, int64_t idx, bool value,
+                                          const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(*list_val);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1 &&
+                 (uint64_t)idx < (uint64_t)b->len)) {
+        b->data[(int32_t)idx] = wysna_bool(value);
+        return;
+    }
+    wysna_list_set_slow_at(list_val, idx, wysna_bool(value), file, line, col);
 }
 
 WYSNA_RT_FN WVal wysna_list_pop(WVal* list_val) {
@@ -769,6 +808,7 @@ WYSNA_RT_FN WVal wysna_str_split(WVal s, WVal sep) {
     b->len = 0;
     b->cap = 8;
     b->scalar_only = false;
+    b->flags = 0;
     b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * (size_t)b->cap);
     wysna_mem_on_alloc();
     #define W_SPLIT_PUSH(elem_val) do { \

@@ -821,7 +821,11 @@ class Lowering:
         else:
             self.fail(pattern, 'Unsupported MIR pattern')
         children = self.pattern_children(pattern, value)
-        if not children:
+        if not children or all(
+            isinstance(child, H.HirWildcardPattern)
+            or (isinstance(child, H.HirBindingPattern) and child.name not in ('None', 'none'))
+            for _, _, child in children
+        ):
             return base
         result = self.slot(TYPE_BOOL, storage='predicate')
         self.op('const', result, data={'value': False})
