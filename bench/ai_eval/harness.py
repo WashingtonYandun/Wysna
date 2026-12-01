@@ -119,6 +119,10 @@ def prompt_char_shares(system_chars: int, task_chars: int, fixture_chars: int,
 class EvaluationHarness:
     """Executes the AI evaluation benchmark against a compiler instance."""
 
+    language_label = "Wysna"
+    code_fence_tag = "wysna"
+    system_prompt = SYSTEM_PROMPT
+
     def __init__(
         self,
         repo_root: Optional[str] = None,
@@ -446,10 +450,10 @@ class EvaluationHarness:
         return True, None
 
     def generate_completion(self, provider, prompt, history, workspace):
-        return provider.generate(SYSTEM_PROMPT, prompt, history)
+        return provider.generate(self.system_prompt, prompt, history)
 
     def workspace_context(self, fixtures):
-        return "".join(f"### {name}\n```wysna\n{content}\n```\n" for name, content in fixtures.items())
+        return "".join(f"### {name}\n```{self.code_fence_tag}\n{content}\n```\n" for name, content in fixtures.items())
 
     def evaluate_task(self, task: Task, provider: LlmProvider) -> TaskEvaluationResult:
         """Evaluates a single task with initial attempt and up to max_repair_cycles."""
@@ -487,7 +491,7 @@ class EvaluationHarness:
                 user_prompt += self.workspace_context(task.fixtures)
             fixture_chars = len(self.workspace_context(task.fixtures)) if task.fixtures else 0
             task_chars = len(user_prompt) - fixture_chars
-            system_chars = len(SYSTEM_PROMPT)
+            system_chars = len(self.system_prompt)
 
             for cycle in range(self.max_repair_cycles + 1):
                 attempt_wall_start = time.perf_counter()
@@ -539,7 +543,7 @@ class EvaluationHarness:
                         user_prompt = (
                             f"[Task: {task.id}] Rejected unsafe output path outside workspace:\n"
                             f"{err_msg}\n\n"
-                            f"Output relative workspace paths only in ```wysna code blocks."
+                            f"Output relative workspace paths only in ```{self.code_fence_tag} code blocks."
                         )
                     continue
 
@@ -585,12 +589,12 @@ class EvaluationHarness:
                 is_multifile = (
                     len(extracted_files) > 1
                     or len(task.fixtures) > 1
-                    or (".wysna" in task.instruction and "main.wysna" in task.instruction)
+                    or (f".{self.code_fence_tag}" in task.instruction and task.entrypoint in task.instruction)
                 )
                 output_instruction = (
-                    "Output every required file with a `### filename.wysna` heading immediately before its ```wysna code block."
+                    f"Output every required file with a `### {task.entrypoint}` heading immediately before its ```{self.code_fence_tag} code block."
                     if is_multifile
-                    else "Output the complete revised Wysna code in a ```wysna code block."
+                    else f"Output the complete revised {self.language_label} code in a ```{self.code_fence_tag} code block."
                 )
 
                 if not check_passed:
@@ -611,7 +615,7 @@ class EvaluationHarness:
                         conversation_history.append({"role": "user", "content": user_prompt})
                         conversation_history.append({"role": "assistant", "content": completion})
                         user_prompt = (
-                            f"[Task: {task.id}] The Wysna compiler rejected your program with the following diagnostics:\n"
+                            f"[Task: {task.id}] The {self.language_label} compiler rejected your program with the following diagnostics:\n"
                             f"{diag_summary}\n\n"
                             f"Please correct the error. {output_instruction}"
                         )

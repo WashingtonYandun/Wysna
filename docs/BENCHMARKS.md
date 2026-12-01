@@ -38,6 +38,34 @@ Measured as fresh OS processes in rotated serial order (`bench/cross_language/ru
 | Edited CLI rebuild/check p50 (5 samples) | **101.15 ms** (min `93.15 ms`, 61.9 MB RSS) | 114.10 ms (89.6 MB RSS) | 103.29 ms (68.2 MB RSS) | 35.13 ms (`py_compile`, 20.9 MB) | 27.83 ms (`--check`, 52.8 MB) | 214.34 ms (91.1 MB RSS) |
 | JSON type diagnostic (`let value: int = "wrong"`) | **18.636 ms** (`check --output-format=json-v1`, **4.15 MB** RSS, exit `1`) | 50.844 ms (`--emit=metadata --error-format=json`, 82.49 MB, exit `1`) | 39.009 ms (`go build -json`, 24.31 MB, exit `1`) | 36.262 ms (`py_compile`, 20.92 MB, exit `0`, syntax-only) | 28.603 ms (`--check`, 52.48 MB, exit `0`, syntax-only) | 203.456 ms (`javac -XDrawDiagnostics`, 90.78 MB, exit `1`) |
 
+### 2.1 Seven-Language Snapshot Including ZeroLang `v0.3.4` (2026-12-01, Strict Equivalence)
+
+Measured on the same Apple M3 host (`macOS 27.2.1` ARM64, `30` runtime / `5` build samples, rotated serial order) adding `zero 0.3.4 (build 5b3a90a)` (`--zero`, Mach-O `--profile release-fast`) via `bench/cross_language/run.py`:
+
+| Metric | **Wysna 1.1.0** | **ZeroLang 0.3.4** | Rust `1.100.0` | Go `1.27.4` | Python `3.14.7` | Node `26.8.2` | Java `25.0.4` |
+|---|---|---|---|---|---|---|---|
+| `startup` p50 (`p95`, RSS) | `2.209 ms` (`2.667`, `1.62 MiB`) | **`2.008 ms`** (`2.332`, **`1.59 MiB`**) | `2.731 ms` (`3.009`, `1.77 MiB`) | `3.155 ms` (`3.309`, `4.05 MiB`) | `16.754 ms` (`17.635`, `14.08 MiB`) | `27.505 ms` (`28.750`, `51.55 MiB`) | `19.593 ms` (`20.442`, `39.40 MiB`) |
+| `startup` binary size | `88.5 KiB` (`90,648 B`) | **`16.2 KiB`** (`16,632 B`) | `425.6 KiB` | `2.32 MiB` | N/A | N/A | `407 B` (`.class`) |
+| Edited CLI rebuild/check p50 | `117.08 ms` | **`26.91 ms`** | `117.35 ms` | `113.83 ms` | `34.57 ms` (syntax) | `27.36 ms` (syntax) | `198.39 ms` (`javac`) |
+| JSON type diagnostic (`check`) | `16.24 ms` (`exit=1`) | **`8.40 ms`** (`exit=1`) | `311.58 ms` (`exit=1`) | `160.75 ms` (`exit=1`) | `39.89 ms` (`exit=0`) | `31.83 ms` (`exit=0`) | `204.23 ms` (`exit=1`) |
+| `json_1000` / `json_10000` | `2.720 ms` / `6.028 ms` | `unsupported` | **`2.507 ms` / `3.499 ms`** | `3.800 ms` / `6.671 ms` | `21.638 ms` / `26.046 ms` | `28.530 ms` / `30.390 ms` | `56.468 ms` / `65.277 ms` |
+| `ledger_1000` / `ledger_20000` | **`2.428 ms`** / `4.929 ms` | `unsupported` | `2.466 ms` / **`4.476 ms`** | `3.438 ms` / `5.397 ms` | `17.427 ms` / `22.465 ms` | `28.813 ms` / `35.830 ms` | `26.699 ms` / `37.853 ms` |
+
+- **Strict-equivalence limits verified in `zero 0.3.4` (`unsupported` for `json` & `ledger`):** `BLD004` rejects `GeneralAlloc`, `PageAlloc`, and `NullAlloc` on both direct Mach-O and `--backend llvm` (`FixedBufAlloc` only), `MEM003` caps stack locals at `128 KiB` per function, `std.collections` has no `HashMap`/`Dict`, `std.json` provides no `JsonDoc` traversal or signed `i32` helper, and `Void` `main` cannot return process exit code `2` on invalid inputs (`main() -> i32` fails `BLD004`).
+
+### 2.2 Syntactic Token Density (`bench/ai_eval/token_audit.py`)
+
+Measured on `fallible_config_pipeline` (all implementations verified with their toolchain/checker):
+
+| Language | Characters | Lines | BPE Tokens (approx.) | Ratio vs. Wysna |
+|---|---:|---:|---:|---:|
+| **Wysna** | `301` | `10` | **`82`** | `1.000×` |
+| TypeScript | `399` | `16` | `108` | `1.317×` |
+| Python | `438` | `17` | `110` | `1.341×` |
+| Go | `463` | `27` | `113` | `1.378×` |
+| Rust | `421` | `18` | `132` | `1.610×` |
+| **ZeroLang `0.3.4`** | `569` | `23` | **`172`** | **`2.098×`** |
+
 ---
 
 ## 3. `wysna run` Cold vs Warm `run-cache` (Single-File & Multi-File)
@@ -98,7 +126,8 @@ Per-domain progression (`pass@1` / `pass@3` / `resolved`):
 ## 6. Reproducing Locally
 
 ```sh
-# 1. Six-language runtime, build, and diagnostic latency benchmark
+# 1. Cross-language runtime, build, and diagnostic latency benchmark
+# Pass --no-zero to skip ZeroLang even if 'zero' is installed, or --zero /path/to/zero
 python3 bench/cross_language/run.py \
   --wysna /path/to/wysna-native-sdk/bin/wysna \
   --jackson /path/to/jackson-core-2.21.5.jar \

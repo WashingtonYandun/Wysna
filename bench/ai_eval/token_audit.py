@@ -1,4 +1,4 @@
-"""Token density and self-healing repair efficiency audit for Wysna vs Python/TypeScript/Go/Rust.
+"""Token density and self-healing repair efficiency audit for Wysna vs ZeroLang/Python/TypeScript/Go/Rust.
 
 Quantifies:
 1. Syntactic token economy (subword BPE-approximation, lexical tokens, and boilerplate ratio)
@@ -41,6 +41,29 @@ CANONICAL_BENCHMARKS: Dict[str, Dict[str, str]] = {
             "        if n > 1024 { total = total + n + 1 }\n"
             "    }\n"
             "    return Ok(total)\n"
+            "}\n"
+        ),
+        "zerolang": (
+            "use std.fs\n"
+            "use std.mem\n\n"
+            "type Config {\n"
+            "    host: String,\n"
+            "    port: i64,\n"
+            "}\n\n"
+            "pub fn load_ports(path: String, env_port: Maybe<i64>) -> i64 raises [Io] {\n"
+            "    var buf: [4096]u8 = [0_u8; 4096]\n"
+            "    let fs: Fs = std.fs.host()\n"
+            "    let raw: Span<u8> = check std.fs.readFileBytes(fs, path, buf)\n"
+            "    let base: i64 = rescue env_port err 8080\n"
+            "    var nums: [3]i64 = [base, std.mem.len(raw) as i64, 9000]\n"
+            "    var total: i64 = 0\n"
+            "    var i: usize = 0\n"
+            "    while i < 3 {\n"
+            "        let n: i64 = nums[i]\n"
+            "        if n > 1024 { total = total + n + 1 }\n"
+            "        i = i + 1\n"
+            "    }\n"
+            "    return total\n"
             "}\n"
         ),
         "python": (
@@ -125,7 +148,7 @@ CANONICAL_BENCHMARKS: Dict[str, Dict[str, str]] = {
 
 
 def run_token_density_audit() -> Dict[str, Any]:
-    """Compare token density across Wysna, Python, TypeScript, Go, and Rust."""
+    """Compare token density across Wysna, ZeroLang, Python, TypeScript, Go, and Rust."""
     report: Dict[str, Any] = {}
     for bench_name, implementations in CANONICAL_BENCHMARKS.items():
         rows: Dict[str, Dict[str, Any]] = {}

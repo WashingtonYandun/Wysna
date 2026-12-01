@@ -14,6 +14,7 @@ NAMES = {
     "python": "Python",
     "javascript": "JavaScript",
     "java": "Java",
+    "zerolang": "ZeroLang",
 }
 CASES = {
     "startup": "Arranque CLI",
@@ -82,9 +83,13 @@ def runtime_tables(result, keys):
         medians = []
         rss = []
         for engine in keys:
-            stats = result["runtime"][key][engine]
-            medians.append((engine, f'{number(stats["p50_ms"])}<small>{number(stats["p95_ms"])}</small>'))
-            rss.append((engine, number(stats["p50_rss_bytes"] / 2**20)))
+            stats = result["runtime"].get(key, {}).get(engine)
+            if stats is None:
+                medians.append((engine, "—<small>no soportado</small>"))
+                rss.append((engine, "—"))
+            else:
+                medians.append((engine, f'{number(stats["p50_ms"])}<small>{number(stats["p95_ms"])}</small>'))
+                rss.append((engine, number(stats["p50_rss_bytes"] / 2**20)))
         timing_rows.append((name, medians))
         memory_rows.append((name, rss))
     headings = ["Carga", *(NAMES[key] for key in keys)]
@@ -113,7 +118,7 @@ def build_tables(result, keys):
             artifact = "Ejecutable nativo" if sizes else "Script con runtime"
         cells = [("", artifact)]
         for workload in ("startup", "json", "ledger"):
-            cells.append((key, number(sizes[workload] / 1024, 1) if sizes else "—"))
+            cells.append((key, number(sizes[workload] / 1024, 1) if (sizes and workload in sizes) else "—"))
         size_rows.append((NAMES[key], cells))
     return (
         table("Sondas de compilación y verificación",
@@ -166,8 +171,24 @@ def encoding_section(encoding, data_link):
 <p><a href="{data_link}">Muestras de serialización</a></p>"""
 
 
+def unsupported_section(result):
+    unsupported = result.get("unsupported_workloads") or {}
+    if not unsupported:
+        return ""
+    items = []
+    for key, workloads in unsupported.items():
+        label = escape(NAMES.get(key, key))
+        for suite, reason in workloads.items():
+            items.append(f"<dt>{label} · {escape(suite)}</dt><dd>{escape(reason)}</dd>")
+    if not items:
+        return ""
+    return f"<section id=\"limites\"><h2>Cargas no soportadas por equivalencia estricta</h2><dl>{''.join(items)}</dl></section>"
+
+
 def render(result, result_link, encoding=None, encoding_link=None):
     keys = [key for key in NAMES if key in result["versions"]]
+    peers = [NAMES[key] for key in keys if key not in ("wysna", "wysna_baseline")]
+    peer_text = ", ".join(peers[:-1]) + f" y {peers[-1]}" if len(peers) > 1 else (peers[0] if peers else "")
     protocol = result["protocol"]
     samples = sum(stats["n"] for variants in result["runtime"].values() for stats in variants.values())
     checks = sum(result["validation_checks"].values())
@@ -183,12 +204,12 @@ def render(result, result_link, encoding=None, encoding_link=None):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wysna · Comparativo de rendimiento con Java</title>
+<title>Wysna · Comparativo de rendimiento ({escape(peer_text)})</title>
 <style>{STYLES}</style>
 </head>
 <body>
 <header><div>
-<h1>Wysna frente a Go, Rust, Python, JavaScript y Java</h1>
+<h1>Wysna frente a {escape(peer_text)}</h1>
 <p>{number(samples, 0)} procesos medidos · {checks} comprobaciones de entrada y salida · 0 llamadas a modelos</p>
 </div></header>
 <main>
@@ -209,6 +230,7 @@ def render(result, result_link, encoding=None, encoding_link=None):
 {size}
 <p>Java usa la JVM y, para JSON, Jackson Core 2.21.5 de {number(result["java_dependency"]["bytes"] / 1024, 1)} KiB. Los tamaños de los ejecutables corresponden a cada perfil release medido.</p>
 </section>
+{unsupported_section(result)}
 <section id="metodo"><h2>Método y datos</h2>
 <p>{protocol["samples"]} procesos registrados por celda y {protocol["warmups"]} calentamientos. Orden serial rotado con semilla {protocol["order_seed"]}. JSON comprueba tipos y agrega registros, y rollback conserva el estado confirmado al rechazar el duplicado. <code>wait4</code> registra RSS pico.</p>
 <p>{escape(result["hardware"].replace(chr(10), " · "))}<br>{escape(result["os"].replace(chr(10), " · "))}</p>
