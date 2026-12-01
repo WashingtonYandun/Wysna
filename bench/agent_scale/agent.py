@@ -178,8 +178,9 @@ def build_registry(
     *,
     repo_root: Path = DEFAULT_REPO_ROOT,
     wysna_bin: Optional[str] = None,
+    zero_bin: Optional[str] = None,
 ) -> ToolRegistry:
-    """Create the tool registry for ``A_baseline`` or ``B_wysna`` (extensible for ``C_context``)."""
+    """Create the tool registry for ``A_baseline``, ``B_wysna``, or ``C_zerolang``."""
     reg = ToolRegistry()
     reg.register("list_dir", '{"path": "."}', _tool_list_dir)
     reg.register("read_file", '{"path": "src/file.wysna", "start_line": 1, "end_line": 80}', _tool_read_file)
@@ -190,8 +191,13 @@ def build_registry(
 
     if condition == "A_baseline":
         return reg
+    if condition == "C_zerolang":
+        from bench.agent_scale.zerolang_adapter import register_zerolang_tools
+
+        register_zerolang_tools(reg, resolve_confined_path, zero_bin=zero_bin)
+        return reg
     if condition != "B_wysna":
-        raise ValueError(f"Unsupported condition {condition!r} (expected 'A_baseline' or 'B_wysna')")
+        raise ValueError(f"Unsupported condition {condition!r} (expected 'A_baseline', 'B_wysna', or 'C_zerolang')")
 
     def tool_check(ws: Path, args: Dict[str, Any]) -> str:
         rel = str(args.get("path", "")).strip()
@@ -287,12 +293,14 @@ def run_agent_on_workspace(
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     repo_root: Path = DEFAULT_REPO_ROOT,
     wysna_bin: Optional[str] = None,
+    zero_bin: Optional[str] = None,
     cache_config: Optional[CacheCostConfig] = None,
 ) -> Dict[str, Any]:
     """Execute the multi-turn tool loop over ``workspace`` and return raw telemetry."""
-    reg = build_registry(condition, repo_root=repo_root, wysna_bin=wysna_bin)
+    reg = build_registry(condition, repo_root=repo_root, wysna_bin=wysna_bin, zero_bin=zero_bin)
+    lang_label = "ZeroLang" if condition == "C_zerolang" else "Wysna"
     system_prompt = (
-        f"You are an autonomous Wysna software engineer working inside a workspace.\n\n"
+        f"You are an autonomous {lang_label} software engineer working inside a workspace.\n\n"
         f"{TOOL_PROTOCOL_DOC}\n\n"
         f"Available tools ({condition}):\n{reg.describe_for_prompt()}"
     )

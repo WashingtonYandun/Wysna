@@ -352,6 +352,9 @@ def test_harness_rejects_path_traversal_and_symlink_escape(tmp_path):
 def test_token_density_and_self_healing_audit(tmp_path):
     density = run_token_density_audit()
     pipeline = density["fallible_config_pipeline"]
+    assert "zerolang" in pipeline
+    assert pipeline["zerolang"]["bpe_tokens"] > 0
+    assert pipeline["wysna"]["bpe_tokens"] < pipeline["zerolang"]["bpe_tokens"]
     assert pipeline["wysna"]["bpe_tokens"] < pipeline["go"]["bpe_tokens"]
     assert pipeline["wysna"]["bpe_tokens"] < pipeline["rust"]["bpe_tokens"]
 

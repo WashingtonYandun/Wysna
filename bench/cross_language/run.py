@@ -18,13 +18,40 @@ import time
 ROOT = Path(__file__).resolve().parent
 CASES = ROOT / "cases"
 LANGUAGES = ("wysna", "go", "rust", "python", "javascript", "java")
+ZEROLANG = "zerolang"
 BASELINE = "wysna_baseline"
-COMPILED = ("wysna", BASELINE, "go", "rust", "java")
+COMPILED = ("wysna", BASELINE, "go", "rust", "java", ZEROLANG)
 JACKSON_SHA256 = "b64b5874162b503a0e58a8f7758266e8dd9f91bf49e3a59ae0b5f47589a231b7"
 FILES = {"wysna": "main.wysna", "go": "main.go", "rust": "main.rs",
-         "python": "main.py", "javascript": "main.cjs", "java": "Main.java", BASELINE: "main.wysna"}
+         "python": "main.py", "javascript": "main.cjs", "java": "Main.java",
+         BASELINE: "main.wysna", ZEROLANG: "src/main.0"}
 CARGO_BINARIES = {"startup": "hello", "json": "payload", "ledger": "ledger_bench"}
 NATIVE_WORKLOADS = ("startup", "json", "ledger")
+SUPPORTED_WORKLOADS = {ZEROLANG: ("startup",)}
+UNSUPPORTED_REASONS = {
+    ZEROLANG: {
+        "json": (
+            "v0.3.4 BLD004 (no GeneralAlloc/PageAlloc), MEM003 (128 KiB stack frame limit vs ~350 KB payload), "
+            "no JsonDoc array/object traversal or i32 decoder, and Void main cannot return exit code 2"
+        ),
+        "ledger": (
+            "v0.3.4 BLD004 (no dynamic allocators), MEM003 (128 KiB stack frame limit), "
+            "no HashMap/Dict in std.collections, and Void main cannot return exit code 2"
+        ),
+    }
+}
+
+
+def supported_suites(language):
+    return SUPPORTED_WORKLOADS.get(language, NATIVE_WORKLOADS)
+
+
+def default_zero_executable():
+    found = shutil.which("zero")
+    if found:
+        return found
+    candidate = Path.home() / ".zero" / "bin" / "zero"
+    return str(candidate) if candidate.is_file() else None
 
 
 def arguments():
@@ -33,6 +60,10 @@ def arguments():
     for name in executables:
         parser.add_argument("--" + name,
                             default=sys.executable if name == "python" else shutil.which(name))
+    parser.add_argument("--zero", default=default_zero_executable(),
+                        help="optional path to ZeroLang CLI (auto-detected if installed)")
+    parser.add_argument("--no-zero", action="store_true",
+                        help="skip ZeroLang even if 'zero' is installed")
     parser.add_argument("--cargo-home", type=Path)
     parser.add_argument("--baseline-wysna", metavar="EXECUTABLE")
     parser.add_argument("--jackson", required=True, type=Path, help="path to jackson-core-2.21.5.jar")
@@ -40,6 +71,8 @@ def arguments():
     parser.add_argument("--samples", default=30, type=int)
     parser.add_argument("--build-samples", default=5, type=int)
     options = parser.parse_args()
+    if options.no_zero:
+        options.zero = None
     if options.samples < 3 or options.build_samples < 3:
         parser.error("use at least three samples")
     if not all(getattr(options, name) for name in executables):
@@ -54,7 +87,7 @@ def arguments():
         parser.error(str(error))
     if checksum != JACKSON_SHA256:
         parser.error("Jackson dependency does not match the pinned SHA-256")
-    for name in (*executables, "baseline_wysna"):
+    for name in (*executables, "baseline_wysna", "zero"):
         value = getattr(options, name)
         if value:
             executable = shutil.which(value)
@@ -166,6 +199,8 @@ def build(options, language, case, directory, output, env, caches):
         if language == BASELINE:
             env = {**env, "WYSNA_CACHE_HOME": str(caches["WYSNA_BASELINE_CACHE"])}
         command = [executable, "build", "main.wysna", "--profile", "release", "-o", str(output)]
+    elif language == ZEROLANG:
+        command = [options.zero, "build", "--emit", "exe", "--profile", "release-fast", "--out", str(output), "."]
     elif language == "go":
         command = [options.go, "build", "-o", str(output), "." if case == "ledger" else "main.go"]
     elif language == "java":
@@ -215,7 +250,7 @@ def startup_edit(options, language, directory, output, env, caches):
     }
 
 
-def diagnostics(options, work, env):
+def diagnostics(options, work, env, active_languages):
     directory = work / "diagnostics"
     directory.mkdir()
     sources = {
@@ -245,12 +280,24 @@ def diagnostics(options, work, env):
         for stream in ("stdout", "stderr"):
             result[stream] = result[stream].replace(str(work), "<workspace>")
         results[language] = {**result, "command": commands[language][1:], "source": sources[language]}
+    if ZEROLANG in active_languages:
+        zero_source = 'pub fn main(world: World) -> Void raises {\n    let value: i64 = "wrong"\n    check world.out.write("x\\n")\n}\n'
+        zero_dir = directory / "zerolang_probe"
+        shutil.copytree(CASES / ZEROLANG / "startup", zero_dir)
+        (zero_dir / FILES[ZEROLANG]).write_text(zero_source, encoding="utf-8")
+        zero_cmd = [options.zero, "check", "--json", "."]
+        result = run(zero_cmd, zero_dir, env)
+        assert result["exit"] == 1, (ZEROLANG, result)
+        for stream in ("stdout", "stderr"):
+            result[stream] = result[stream].replace(str(work), "<workspace>")
+        results[ZEROLANG] = {**result, "command": zero_cmd[1:], "source": zero_source}
     return results
 
 
 def main():
     options = arguments()
-    variants = (*LANGUAGES, BASELINE) if options.baseline_wysna else LANGUAGES
+    active_languages = (*LANGUAGES, ZEROLANG) if options.zero else LANGUAGES
+    variants = (*active_languages, BASELINE) if options.baseline_wysna else active_languages
     with tempfile.TemporaryDirectory(prefix="wysna-cross-language-run-") as temporary:
         work = Path(temporary)
         codes = work / "cases"
@@ -271,9 +318,9 @@ def main():
         launch = {}
         source_sizes = defaultdict(dict)
         for language in variants:
-            for suite in NATIVE_WORKLOADS:
+            for suite in supported_suites(language):
                 files = [path for path in (codes / language / suite).rglob("*")
-                         if path.suffix in (".wysna", ".go", ".rs", ".py", ".cjs", ".java")]
+                         if path.suffix in (".wysna", ".go", ".rs", ".py", ".cjs", ".java", ".0")]
                 source_sizes[language][suite] = {
                     "bytes": sum(path.stat().st_size for path in files),
                     "nonblank_lines": sum(sum(bool(line.strip()) for line in path.read_text().splitlines())
@@ -281,7 +328,7 @@ def main():
                     "files": len(files),
                 }
 
-        cold_order = [language for language in variants if language in COMPILED]
+        cold_order = [language for language in variants if language in COMPILED and "json" in supported_suites(language)]
         randomizer.shuffle(cold_order)
         for language in cold_order:
             directory = codes / language / "json"
@@ -292,7 +339,7 @@ def main():
         order = list(variants)
         randomizer.shuffle(order)
         for language in order:
-            for suite in NATIVE_WORKLOADS:
+            for suite in supported_suites(language):
                 directory = codes / language / suite
                 output = bin_dir / f"{language}-{suite}"
                 if language in COMPILED:
@@ -307,24 +354,29 @@ def main():
 
         validations = {}
         for language in variants:
+            suites = supported_suites(language)
             count = 0
             for fixture in fixtures.values():
+                if fixture["suite"] not in suites:
+                    continue
                 command = [*launch[(language, fixture["suite"])], *fixture["args"]]
                 assert_output(run(command, work, env), fixture["expected"])
                 count += 1
-            for invalid in ("truncated", "typed"):
-                command = [*launch[(language, "json")], str(inputs / f"invalid-{invalid}.json")]
-                assert_output(run(command, work, env), "", 2)
+            if "json" in suites:
+                for invalid in ("truncated", "typed"):
+                    command = [*launch[(language, "json")], str(inputs / f"invalid-{invalid}.json")]
+                    assert_output(run(command, work, env), "", 2)
+                    count += 1
+            if "ledger" in suites:
+                assert_output(run([*launch[(language, "ledger")], "0"], work, env), "", 2)
                 count += 1
-            assert_output(run([*launch[(language, "ledger")], "0"], work, env), "", 2)
-            count += 1
             validations[language] = count
-        print(f"All {len(variants)} toolchain variants passed eight output and exit-code checks.", flush=True)
+        print(f"All {len(variants)} toolchain variants passed workload output and exit-code checks.", flush=True)
 
         series = defaultdict(lambda: defaultdict(list))
         runtime_first_orders = {}
         for name, fixture in fixtures.items():
-            order_seed = list(variants)
+            order_seed = [lang for lang in variants if fixture["suite"] in supported_suites(lang)]
             randomizer.shuffle(order_seed)
             runtime_first_orders[name] = order_seed
             for repetition in range(options.samples + 3):
@@ -340,6 +392,8 @@ def main():
 
         executables = dict(zip(LANGUAGES, (options.wysna, options.go, options.rustc,
                                            options.python, options.node, options.java), strict=True))
+        if options.zero:
+            executables[ZEROLANG] = options.zero
         if options.baseline_wysna:
             executables[BASELINE] = options.baseline_wysna
         versions = {}
@@ -348,7 +402,7 @@ def main():
             version = run([executable, flag], work, env)
             assert version["exit"] == 0, (language, version)
             versions[language] = (version["stdout"] or version["stderr"]).strip()
-        probes = diagnostics(options, work, env)
+        probes = diagnostics(options, work, env, active_languages)
         if sys.platform == "darwin":
             host = run(["/usr/sbin/sysctl", "machdep.cpu.brand_string", "hw.model", "hw.ncpu", "hw.memsize"], work, env)
             os_info = run(["/usr/bin/sw_vers"], work, env)
@@ -379,6 +433,7 @@ def main():
             "cold_json_build_ms": cold, "edited_cli": warm,
             "java_class_bytes": sizes.pop("java"), "binary_bytes": sizes,
             "source": source_sizes, "diagnostics": probes,
+            "unsupported_workloads": {lang: UNSUPPORTED_REASONS[lang] for lang in variants if lang in UNSUPPORTED_REASONS},
         }
         options.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

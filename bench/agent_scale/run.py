@@ -79,6 +79,7 @@ def run_scale_benchmark(
     provider: LlmProvider,
     provider_is_mock: bool,
     wysna_bin: Optional[str] = None,
+    zero_bin: Optional[str] = None,
     max_turns: int = MAX_TOOL_TURNS_DEFAULT,
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     cache_config: Optional[CacheCostConfig] = None,
@@ -109,6 +110,7 @@ def run_scale_benchmark(
                             max_output_bytes=max_output_bytes,
                             repo_root=REPO_ROOT,
                             wysna_bin=wysna_bin,
+                            zero_bin=zero_bin,
                             cache_config=cache_config,
                         )
                         passed, details = task.oracle(ws, REPO_ROOT, wysna_bin)
@@ -195,6 +197,7 @@ def main() -> int:
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--base-url", type=str, default="http://localhost:1234/v1")
     parser.add_argument("--wysna-bin", type=str, default=None)
+    parser.add_argument("--zero-bin", type=str, default=None)
     parser.add_argument("--max-turns", type=int, default=MAX_TOOL_TURNS_DEFAULT)
     parser.add_argument("--max-output-bytes", type=int, default=DEFAULT_MAX_OUTPUT_BYTES)
     parser.add_argument("--cache-read-multiplier", type=float, default=0.1)
@@ -219,6 +222,7 @@ def main() -> int:
         provider=provider,
         provider_is_mock=is_mock,
         wysna_bin=args.wysna_bin,
+        zero_bin=args.zero_bin,
         max_turns=args.max_turns,
         max_output_bytes=args.max_output_bytes,
         cache_config=cache_cfg,
