@@ -1,0 +1,21 @@
+import "std/encoding" as enc
+
+fn main() {
+    let n = 16384
+    let mut src: list[int] = []
+    for i in 0..n {
+        src.append((i * 73 + 19) % 256)
+    }
+    let mut total_enc = 0
+    let mut total_sum = 0
+    for _r in 0..40 {
+        let encoded = enc.base64_encode(src)
+        total_enc = total_enc + len(encoded)
+        let decoded = enc.base64_decode(encoded) else err { exit(2) return }
+        for b in decoded {
+            total_sum = total_sum + b
+        }
+    }
+    print(total_enc, total_sum)
+}
+main()

@@ -1,0 +1,37 @@
+import "std/parse" as parse
+
+fn main() {
+    let argv = args()
+    let mut size = 400
+    if len(argv) > 1 {
+        size = parse.parse_int(argv[1]) else err { 400 }
+    }
+    let inv = 1.0 / float(size)
+    let mut inside = 0
+    let mut weighted = 0
+    for y in 0..size {
+        let ci = 2.0 * float(y) * inv - 1.0
+        for x in 0..size {
+            let cr = 2.0 * float(x) * inv - 1.5
+            let mut zr = 0.0
+            let mut zi = 0.0
+            let mut escaped = false
+            for _it in 0..50 {
+                let zr2 = zr * zr
+                let zi2 = zi * zi
+                if zr2 + zi2 > 4.0 {
+                    escaped = true
+                    break
+                }
+                zi = 2.0 * zr * zi + ci
+                zr = zr2 - zi2 + cr
+            }
+            if not escaped {
+                inside = inside + 1
+                weighted = (weighted + y * size + x + 1) % 1000000007
+            }
+        }
+    }
+    print(inside, weighted)
+}
+main()
