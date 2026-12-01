@@ -280,3 +280,98 @@ main()
     mem_proc = _build_and_run_release(tmp_path, bt_src, "wave4_bt_smoke_mem")
     assert mem_proc.returncode == 0, mem_proc.stderr
     assert mem_proc.stdout == expected
+
+
+def test_sdk_linked_unmonitored_freelist_live_count_balance(tmp_path):
+    source = """
+enum Boxed {
+    Empty,
+    Full(int, str)
+}
+
+class Item {
+    pub val: int
+    pub tag: str
+    pub fn init(val: int, tag: str) {
+        this.val = val
+        this.tag = tag
+    }
+}
+
+fn exercise(n: int) -> int {
+    let mut acc = 0
+    for i in 0..n {
+        let it = Item(i, "item-" + str(i))
+        let o: Item? = Some(it)
+        let opt_val = match o {
+            Some(v) => v.val,
+            None => 0,
+        }
+        let b = Boxed.Full(i, "box-" + str(i))
+        let box_val = match b {
+            Boxed.Empty => 0,
+            Boxed.Full(x, _) => x,
+        }
+        let w = weak(it)
+        let w_alive = match upgrade(w) {
+            Some(upgraded) => upgraded.val,
+            None => -1,
+        }
+        let xs: list[int] = [i, i + 1]
+        acc = acc + opt_val + box_val + w_alive + xs[1]
+    }
+    return acc
+}
+
+fn main() {
+    print(exercise(250))
+}
+main()
+"""
+    service = CompilerService()
+    checked = service.check(source, "wave4_sdk_linked_balance.wysna")
+    c_src = service.emit_c(checked).source
+    c_file = tmp_path / "prog.c"
+    c_file.write_text(c_src, encoding="utf-8")
+
+    cc = os.environ.get("CC", "clang")
+    san_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.environ.get("WYSNA_SANITIZE") == "1" else []
+    rt_obj = tmp_path / "wysna_runtime_lib.o"
+    out_bin = tmp_path / executable_name("wave4_sdk_linked_balance")
+
+    rt_cmd = [cc, "-std=c99", "-O2", f"-I{ROOT}", *san_flags, "-c", str(ROOT / "runtime" / "wysna_runtime_lib.c"), "-o", str(rt_obj)]
+    rt_res = subprocess.run(rt_cmd, capture_output=True, text=True, timeout=60)
+    assert rt_res.returncode == 0, rt_res.stderr
+
+    bin_cmd = [
+        cc,
+        "-std=c99",
+        "-O3",
+        "-DWYSNA_RUNTIME_LINKED",
+        "-DWYSNA_PROFILE_RELEASE=1",
+        f"-I{ROOT}",
+        *san_flags,
+        str(c_file),
+        str(rt_obj),
+        "-lm",
+        "-o",
+        str(out_bin),
+    ]
+    if os.name == "posix" and os.uname().sysname != "Darwin":
+        bin_cmd.append("-lpthread")
+    bin_res = subprocess.run(bin_cmd, capture_output=True, text=True, timeout=60)
+    assert bin_res.returncode == 0, bin_res.stderr
+
+    # Run unmonitored (mem_telemetry_disabled == true, freelist active -> must NOT underflow live_objects)
+    unmon = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=20)
+    assert unmon.returncode == 0, unmon.stderr
+    assert unmon.stdout == "124750\n"
+
+    # Run monitored (WYSNA_MEM_CHECK=1 & WYSNA_MEM_STATS=1 -> must balance at live=0)
+    env = dict(os.environ, WYSNA_MEM_CHECK="1", WYSNA_MEM_STATS="1")
+    mon = subprocess.run([str(out_bin)], env=env, capture_output=True, text=True, timeout=20)
+    assert mon.returncode == 0, mon.stderr
+    assert mon.stdout == "124750\n"
+    assert "[WYSNA_MEM_STATS]" in mon.stderr, mon.stderr
+    assert "live=0" in mon.stderr, mon.stderr
+

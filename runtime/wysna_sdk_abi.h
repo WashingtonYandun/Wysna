@@ -1141,6 +1141,8 @@ static inline WVal wysna_make_object_static(const char* name, int32_t count, con
         for (int32_t i = 0; i < count; i++) {
             st->vals[i] = wysna_is_immediate(vals[i]) ? vals[i] : wysna_clone(vals[i]);
         }
+        wysna_runtime_context.alloc_count++;
+        wysna_runtime_context.live_objects++;
         return wysna_make_hi_ptr(WVAL_HI_OBJECT, st);
     }
 #endif
@@ -1165,6 +1167,8 @@ static inline WVal wysna_enum_payload(const char* enum_name, const char* variant
                         ? "Option" : enum_name;
         en->variant = variant;
         en->payload = payload;
+        wysna_runtime_context.alloc_count++;
+        wysna_runtime_context.live_objects++;
         return wysna_make_hi_ptr(WVAL_HI_ENUM, en);
     }
 #endif

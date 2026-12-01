@@ -599,10 +599,13 @@ static void wysna_release_graph(WVal v) {
                         b->refcount = 0;
                         b->data = (WVal*)wysna_runtime_context.list_freelist;
                         wysna_runtime_context.list_freelist = b;
-                        break;
+                    } else {
+                        free(b);
                     }
-#endif
+#else
                     free(b);
+#endif
+                    wysna_mem_on_free();
                 }
                 break;
             }
@@ -676,6 +679,7 @@ static void wysna_release_graph(WVal v) {
 #else
                 free(object);
 #endif
+                wysna_mem_on_free();
                 if (has_tail) {
                     current = tail;
                     goto dispatch;
@@ -778,6 +782,7 @@ static void wysna_release_graph(WVal v) {
 #else
                     free(en);
 #endif
+                    wysna_mem_on_free();
                     if (has_payload && !wysna_is_immediate(inner)) {
                         current = inner;
                         goto dispatch;
