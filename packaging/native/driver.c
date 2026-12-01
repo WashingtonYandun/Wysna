@@ -573,8 +573,12 @@ static int sdk_build(SdkInvocation* invocation, const SdkOptions* options) {
     if (options->wasi) arguments[count++] = "-Wl,-z,stack-size=1048576";
     else arguments[count++] = "-mcpu=baseline";
     if (strcmp(options->profile, "dev") == 0) { arguments[count++] = "-O0"; arguments[count++] = "-g"; }
-    else {
-        arguments[count++] = strcmp(options->profile, "size") == 0 ? "-Os" : "-O2";
+    else if (strcmp(options->profile, "release") == 0) {
+        arguments[count++] = "-O3";
+        arguments[count++] = "-DWYSNA_PROFILE_RELEASE=1";
+        arguments[count++] = "-fno-sanitize=undefined";
+    } else {
+        arguments[count++] = "-Os";
         arguments[count++] = "-fno-sanitize=undefined";
     }
     if (use_linked_runtime) {

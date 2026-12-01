@@ -73,13 +73,14 @@ class NativeToolchain:
         command = compiler_command()
         if profile not in (None, 'dev', 'release', 'size'):
             raise ValueError('Unknown C99 optimization profile: ' + str(profile))
-        optimization = {'dev': '-O0', 'release': '-O2', 'size': '-Os'}.get(profile, '-O2')
+        optimization = {'dev': '-O0', 'release': '-O3', 'size': '-Os'}.get(profile, '-O2')
+        release_defines = ['-DWYSNA_PROFILE_RELEASE=1'] if profile == 'release' else []
         profile_flags = (
             ['-g', '-ffunction-sections', '-fdata-sections']
             if profile in ('dev', 'release')
             else ['-ffunction-sections', '-fdata-sections']
         )
-        base = (command + ['-std=c99', optimization, f'-I{self.repo_root}'] + profile_flags
+        base = (command + ['-std=c99', optimization, f'-I{self.repo_root}'] + release_defines + profile_flags
                 + curl_cflags + sanitizer_flags)
         output_path = executable_name(os.fspath(output))
         libraries = tuple(os.fspath(library) for library in link_libraries)

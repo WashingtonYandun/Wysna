@@ -122,7 +122,7 @@ def assemble(output, cache, *, source_commit=None, compiler_chunks=None, jobs=No
         if host.endswith("-linux"):
             rt_base += ["-pthread", "-DWYSNA_LINK_PTHREAD"]
         for profile_name, profile_flags in (("dev", ["-O0", "-g"]),
-                                            ("release", ["-O2", "-fno-sanitize=undefined"]),
+                                            ("release", ["-O3", "-DWYSNA_PROFILE_RELEASE=1", "-fno-sanitize=undefined"]),
                                             ("size", ["-Os", "-fno-sanitize=undefined"])):
             obj_path = directory / f"wysna_runtime_{profile_name}.o"
             archive_path = stage / "lib" / f"libwysna_runtime_{profile_name}.a"

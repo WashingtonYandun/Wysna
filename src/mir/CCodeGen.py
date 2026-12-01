@@ -544,6 +544,76 @@ class CCodeGen:
                 if safe:
                     borrowed_items[item] = counter
 
+        elided_receiver_src = {}
+        elided_clone_ops = set()
+        for bi, b in enumerate(blocks):
+            ops = b.operations
+            for oi, op in enumerate(ops):
+                if op.opcode != 'clone' or len(op.args) != 1:
+                    continue
+                tmp = op.result
+                src = op.args[0]
+                if tmp is None or tmp < 0 or src < 0 or tmp == src:
+                    continue
+                if self.slots[tmp].parameter or definitions.get(tmp, 0) != 1 or tmp in terminator_vals:
+                    continue
+                if tmp in borrowed_items or src in borrowed_items:
+                    continue
+                tmp_entry = self.interner.get_entry(self.slots[tmp].type_id)
+                src_entry = self.interner.get_entry(self.slots[src].type_id)
+                if tmp_entry is None or src_entry is None or tmp_entry.tag != 'class' or src_entry.tag != 'class':
+                    continue
+                store_idx = -1
+                safe = True
+                for kb_i, kb in enumerate(blocks):
+                    for ko_i, kop in enumerate(kb.operations):
+                        if kb_i == bi and ko_i == oi:
+                            continue
+                        place = kop.data.get('place')
+                        in_proj = place is not None and any(proj.kind == 'index' and proj.index == tmp for proj in place.projections)
+                        is_root = place is not None and place.root == tmp
+                        in_args = tmp in kop.args
+                        if not is_root and not in_args and not in_proj:
+                            continue
+                        if kb_i != bi or in_proj:
+                            safe = False
+                            break
+                        if (kop.opcode == 'store_place' and is_root and not in_args
+                                and ko_i > oi and store_idx < 0
+                                and len(place.projections) == 1
+                                and place.projections[0].kind == 'field'):
+                            proj_owner = self.interner.get_entry(place.projections[0].owner_type)
+                            if proj_owner is not None and proj_owner.tag == 'class':
+                                store_idx = ko_i
+                                continue
+                        if kop.opcode == 'release' and kop.args == (tmp,) and not is_root:
+                            if store_idx >= 0 and ko_i > store_idx:
+                                continue
+                        safe = False
+                        break
+                    if not safe:
+                        break
+                if not safe or store_idx < 0:
+                    continue
+                for ko_i in range(oi + 1, store_idx + 1):
+                    kop = ops[ko_i]
+                    if kop.result == src:
+                        safe = False
+                        break
+                    if kop.opcode == 'release' and src in kop.args:
+                        safe = False
+                        break
+                    kplace = kop.data.get('place')
+                    if kop.opcode in ('store_place', 'mutate') and kplace is not None and kplace.root == src and not kplace.projections:
+                        safe = False
+                        break
+                    if any(kop.args[m] == src for m in kop.moves):
+                        safe = False
+                        break
+                if safe:
+                    elided_receiver_src[tmp] = src
+                    elided_clone_ops.add((bi, oi))
+
         unit_read = set()
         can_trap = False
         for bi, b in enumerate(blocks):
@@ -592,6 +662,8 @@ class CCodeGen:
             'hoisted_counters': hoisted_counters,
             'entry_inits': entry_inits,
             'borrowed_items': borrowed_items,
+            'elided_receiver_src': elided_receiver_src,
+            'elided_clone_ops': elided_clone_ops,
             'unit_read': unit_read,
             'can_trap': can_trap,
         }
@@ -651,8 +723,9 @@ class CCodeGen:
             return lines
         track_frame = function.name.startswith('wysna_fn_') and info['can_trap']
         unit_read = info['unit_read']
+        elided_slots = info['elided_receiver_src']
         for slot in function.slots:
-            if slot.parameter:
+            if slot.parameter or slot.id in elided_slots:
                 continue
             if slot.type_id == TYPE_UNIT and slot.id not in unit_read:
                 continue
@@ -940,6 +1013,8 @@ class CCodeGen:
                 expression = f'wysna_str_n({quote(value)}, {utf8_len})'
             return [self.write(result, expression, boxed=self.slots[result].storage != 'predicate')]
         if kind in ('clone', 'narrow'):
+            if kind == 'clone' and self._sync_info is not None and result in self._sync_info['elided_receiver_src']:
+                return []
             if kind == 'clone' and self._sync_info is not None and self.slots[result].type_id == TYPE_UNIT and self.slots[operation.args[0]].type_id == TYPE_UNIT:
                 return []
             if self.slots[result].storage != 'value' and self.slots[operation.args[0]].storage != 'value':
@@ -958,7 +1033,9 @@ class CCodeGen:
         if kind == 'release':
             arg_id = operation.args[0]
             if self._sync_info is not None:
-                if self.slots[arg_id].type_id == TYPE_UNIT or arg_id in self._sync_info['borrowed_items']:
+                if (self.slots[arg_id].type_id == TYPE_UNIT
+                        or arg_id in self._sync_info['borrowed_items']
+                        or arg_id in self._sync_info['elided_receiver_src']):
                     return []
             name = self.name(arg_id)
             return [f'wysna_release({name}); {name} = wysna_unit();']
@@ -1120,6 +1197,23 @@ class CCodeGen:
                     if parent_entry is not None and parent_entry.tag == 'dict' and parent_entry.data[0] == TYPE_INT:
                         return [f'wysna_dict_set_i64_at({reference}, {self.scalar(final.index)}, {args[0]}, '
                                 f'{quote(location.file)}, {location.line}, {location.col});']
+                if len(place.projections) == 1 and final.kind == 'field' and place.root >= 0:
+                    owner_entry = self.interner.get_entry(final.owner_type)
+                    if owner_entry is not None and owner_entry.tag == 'class':
+                        recv_id = (
+                            self._sync_info['elided_receiver_src'].get(place.root, place.root)
+                            if self._sync_info is not None else place.root
+                        )
+                        recv_name = self.name(recv_id)
+                        rhs_id = operation.args[0]
+                        rhs_slot = self.slots[rhs_id]
+                        if rhs_slot.type_id == TYPE_FLOAT and rhs_slot.storage == 'float':
+                            return [f'wysna_obj_field_set_float_at({recv_name}, {final.index}, {self.scalar(rhs_id)});']
+                        if rhs_slot.type_id == TYPE_INT and rhs_slot.storage == 'integer':
+                            return [f'wysna_obj_field_set_int_at({recv_name}, {final.index}, {self.scalar(rhs_id)});']
+                        if rhs_slot.type_id == TYPE_BOOL and rhs_slot.storage == 'boolean':
+                            return [f'wysna_obj_field_set_bool_at({recv_name}, {final.index}, {self.scalar(rhs_id)});']
+                        return [f'wysna_obj_field_set_val_at({recv_name}, {final.index}, {args[0]});']
             return [f'wysna_assign({self.place(place, source)}, {args[0]});']
         if kind == 'mutate':
             place = data['place']
