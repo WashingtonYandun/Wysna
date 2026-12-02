@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.2.0 — 2026-12-02
+
+### Features
+- feat(wasm): Native SDK zero-Emscripten --target=web ESM/TS emitter and precompiled WASI runtime (#221)
+- feat(ai-eval): add Anthropic Messages API provider and CLI wiring (#229)
+- feat(fix,driver,checker): add W2004 Err autofix, u8 hints, multi-file run-cache, and Seed parity (#230)
+- feat(packages,skills): npm-style package manager workflows and cross-agent skills (#246)
+- feat(windows): overhaul Windows native installer and prune Zig SDK bundle (#245)
+- feat: add safety_facts, check capability policies, audit-ops showcase, and VS Code sync (#242)
+- perf: Wave 4 hot-path, slab pool, math inline, and borrowed-call clone elision optimizations (#241)
+- perf(runtime,stdlib): zero-copy std/bytes primitives, byte-scanning loops, and inline RC fast path (Wave 3) (#239)
+- perf: elide class field clone/release, add lazy WeakControl, slab allocators, and -O3 release (#238)
+- bench: extensive 8-language cross-language suite (C, ZeroLang, AWFY/CLBG/LangArena) (#237)
+- feat(stdlib): complete Phase A standard library expansion (P1, P2, and P3) (#236)
+- feat(patch,mcp,agent): surgical in-symbol patching (--old/--new and symbol hunks) (#235)
+- feat(bench): add ZeroLang v0.3.4 across cross_language, token_audit, AI eval, and docs (#234)
+- feat(bench): add deterministic agent_scale benchmark scaffold, oracles, tool harness, and decision gates (#233)
+- feat(packaging,diagnostics,ai-eval,docs): improve -O2 chunking, W2006/W1001 diagnostics+fix, std/json prompt, and benchmarks docs (#231)
+- feat(ai-eval): native SDK support (--wysna-bin), json-v1 byte-span line resolution, and Block 1 diagnostic classification (#228)
+- feat(cli,diagnostics,runtime): native run cache, CLI ergonomics, human help hints, and contextual panics (#226)
+- feat(release): publish VS Code VSIX and Winget/Homebrew manifests in release workflow (#222)
+- feat(dist): manual GitFlow prepare-release trigger and deterministic VS Code .vsix packager (#220)
+
+### Fixes & Performance
+- perf(runtime,codegen): Wave 5 runtime and MIR C99 optimizations (#244)
+- fix(ai-eval): normalize single-file entrypoint names and add per-turn prompt token attribution (#232)
+- perf(sdk,mir,runtime): parallel -O2 compiler TUs and unboxed dict[int, T] reads (#227)
+- perf(runtime): 5-byte SwissTable dict tags, Winget/Homebrew generators & doc hygiene (#218)
+
+### Maintenance & Documentation
+- docs(repo): standardize remaining documentation, release notes, benchmarks, and agent skills to English (#247)
+- docs(tools): index tools scripts and document safety_facts and check capability policies (#243)
+- chore(repo): Phase 1 layout cleanup, neutral audit-ops example, and unified v1.1 docs (#240)
+- docs: document v1.1.0 language limits, loop/range bounds, and runtime quotas (#225)
+- chore: sync main v1.1.0 back into develop [skip ci] (#224)
+- docs: reposition Wysna as general-purpose v1.0.0 language, update root docs, and unify manual (#219)
+
 ## 1.1.0 — 2026-11-27
 
 ### Features
