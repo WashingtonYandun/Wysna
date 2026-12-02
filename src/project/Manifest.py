@@ -167,7 +167,7 @@ class ProjectManifest:
     architecture: ArchitecturePolicy | None = None
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, host_root=None):
         manifest_path = Path(path).expanduser().resolve()
         try:
             raw = manifest_path.read_bytes()
@@ -308,11 +308,19 @@ class ProjectManifest:
             try:
                 dependency_path = _contained_path(root, dependency_rel, f"dependencies.{alias}.path", require_exists=True)
             except ManifestError:
-                if raw_url is not None or raw_version is not None or raw_sha256 is not None:
-                    if ("\\" not in dependency_rel and not dependency_rel.startswith("/") and ":" not in dependency_rel
-                            and all(part not in ("", ".", "..") for part in dependency_rel.split("/"))):
-                        raise ManifestError(f"dependencies.{alias} is not installed at '{dependency_rel}'; run 'wysna install'")
-                raise
+                if host_root is not None and (dependency_rel == "vendor" or dependency_rel.startswith("vendor/")):
+                    try:
+                        dependency_path = _contained_path(host_root, dependency_rel, f"dependencies.{alias}.path", require_exists=True)
+                    except ManifestError:
+                        dependency_path = None
+                else:
+                    dependency_path = None
+                if dependency_path is None:
+                    if raw_url is not None or raw_version is not None or raw_sha256 is not None:
+                        if ("\\" not in dependency_rel and not dependency_rel.startswith("/") and ":" not in dependency_rel
+                                and all(part not in ("", ".", "..") for part in dependency_rel.split("/"))):
+                            raise ManifestError(f"dependencies.{alias} is not installed at '{dependency_rel}'; run 'wysna install'")
+                    raise
             if not dependency_path.is_dir():
                 raise ManifestError(f"dependencies.{alias}.path must name a directory")
             dependencies[alias] = dependency_path

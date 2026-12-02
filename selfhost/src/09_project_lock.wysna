@@ -117,7 +117,7 @@ fn proj_lock_visit(state: ProjectLockState, directory: str) -> str {
     let known = state.ids.get(directory) else { "" }
     if known != "" { return known }
 
-    let m = proj_parse_manifest_at(directory + "/wysna.toml", [])
+    let m = proj_parse_manifest_at_with_host(directory + "/wysna.toml", [], state.root)
     if not m.ok { state.fail(m.err_code, m.err_msg) }
     let aliases = proj_lock_aliases(state, m)
     proj_lock_verify_collisions(state, proj_lock_paths(state, m.source_root_abs, "", true))

@@ -19,8 +19,13 @@ if str(SRC) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from common.Platform import executable_name
 from project.Manifest import ProjectManifest
 from tools.build_selfhost_dev import assemble_dev_sdk
+
+
+def _has_zig(driver: Path) -> bool:
+    return (driver.parent.parent / "toolchain/zig" / executable_name("zig")).is_file()
 
 
 @pytest.fixture(scope="module")
@@ -79,8 +84,12 @@ def test_init_app_and_lib_and_non_destructive_cwd(native_driver, tmp_path):
     rc_chk, chk_payload = _run_json(native_driver, lib_dir, "project", "check", "--manifest", str(lib_dir / "wysna.toml"))
     assert rc_chk == 0 and chk_payload["status"] == "ok"
 
-    rc_test, test_payload = _run_json(native_driver, lib_dir, "project", "test", "--manifest", str(lib_dir / "wysna.toml"))
-    assert rc_test == 0 and test_payload["status"] == "ok"
+    rc_list, list_payload = _run_json(native_driver, lib_dir, "project", "test", "--list", "--manifest", str(lib_dir / "wysna.toml"))
+    assert rc_list == 0 and list_payload["result"]["selected"] == 1
+
+    if _has_zig(native_driver):
+        rc_test, test_payload = _run_json(native_driver, lib_dir, "project", "test", "--manifest", str(lib_dir / "wysna.toml"))
+        assert rc_test == 0 and test_payload["status"] == "ok"
 
     # In-place cwd init with sanitized directory name + refuse overwrite
     work = tmp_path / "My_Cool Service"
@@ -128,9 +137,10 @@ def test_add_local_directory_and_import_and_run(native_driver, tmp_path):
     rc_chk, chk_payload = _run_json(native_driver, consumer, "project", "check", "--frozen")
     assert rc_chk == 0 and chk_payload["status"] == "ok"
 
-    res_run = _run(native_driver, consumer, "project", "run")
-    assert res_run.returncode == 0, res_run.stderr
-    assert "doubled=42" in res_run.stdout
+    if _has_zig(native_driver):
+        res_run = _run(native_driver, consumer, "project", "run")
+        assert res_run.returncode == 0, res_run.stderr
+        assert "doubled=42" in res_run.stdout
 
 
 def test_add_local_tarball_auto_sha256_and_mismatch_rejected(native_driver, tmp_path):
@@ -339,12 +349,16 @@ def test_transitive_dependency_import_resolution(native_driver, tmp_path):
     )
 
     top = tmp_path / "top-app"
-    assert _run_json(native_driver, top, "add", "../mid", env_extra=env_extra)[0] == 0
+    rc_top, top_payload = _run_json(native_driver, top, "add", "../mid", env_extra=env_extra)
+    assert rc_top == 0, top_payload
+    mid_sha = top_payload["result"]["archive_sha256"]
+    assert not (top / "vendor" / mid_sha / "vendor").exists()
     (top / "src/main.wysna").write_text(
         'import "pkg/mid/lib" as mid\nfn main() -> unit { print("result=" + str(mid.combined())) }\n',
         encoding="utf-8",
     )
     assert _run_json(native_driver, top, "project", "check", "--frozen")[0] == 0
-    res_run = _run(native_driver, top, "project", "run")
-    assert res_run.returncode == 0, res_run.stderr
-    assert "result=100" in res_run.stdout
+    if _has_zig(native_driver):
+        res_run = _run(native_driver, top, "project", "run")
+        assert res_run.returncode == 0, res_run.stderr
+        assert "result=100" in res_run.stdout

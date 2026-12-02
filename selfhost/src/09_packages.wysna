@@ -532,8 +532,8 @@ fn pkg_materialize(root: str, digest: str, raw_buf: opaque, entries: list[PkgEnt
         }
         return false
     }
-    let outer = vendor + "/.wysna-package-" + diag_uuid4()
-    let stage = outer + "/content"
+    let outer = vendor + "/.s-" + slice(diag_uuid4(), 0, 8)
+    let stage = outer + "/c"
     if not pkg_mkdir_p(stage) {
         pkg_fail(subcmd, json_mode, "W5004", "cannot create package staging directory")
     }
@@ -562,7 +562,7 @@ fn pkg_materialize(root: str, digest: str, raw_buf: opaque, entries: list[PkgEnt
             pkg_fail(subcmd, json_mode, "W5004", "failed writing staged package file")
         }
     }
-    let staged_m = proj_parse_manifest_at(stage + "/wysna.toml", [])
+    let staged_m = proj_parse_manifest_at_with_host(stage + "/wysna.toml", [], root)
     if not staged_m.ok {
         pkg_remove_tree(outer)
         pkg_fail(subcmd, json_mode, "W5002", "invalid package manifest: " + staged_m.err_msg)
@@ -723,7 +723,12 @@ fn pkg_pack_dir_to_buf(manifest_arg: str, subcmd: str, json_mode: bool) -> list[
 
 fn pkg_pack_loaded_to_file_list(m: ProjectManifest, subcmd: str, json_mode: bool) -> list[str] {
     let state = ProjectLockState(subcmd, json_mode, m.root)
-    let paths = tool_sort_strings(proj_lock_paths(state, m.root, "", false))
+    let raw_paths = tool_sort_strings(proj_lock_paths(state, m.root, "", false))
+    let mut paths: list[str] = []
+    for rel in raw_paths {
+        if rel == "vendor" or proj_str_starts_with(rel, "vendor/") { continue }
+        paths.append(rel)
+    }
     pkg_validate_inventory(paths, subcmd, json_mode)
     return paths
 }
@@ -960,6 +965,10 @@ fn pkg_cmd_restore(args: list[str], json_mode: bool) -> unit {
                     pkg_fail("restore", json_mode, "W5005", "package pin differs from locked input hashes")
                 }
             }
+            let staged_toml = pkg_find_manifest_entry_text(entries, raw_buf)
+            if staged_toml != "" {
+                pkg_hoist_declared_deps(pkg_parse_declared_deps_text(staged_toml), "", root, "", cache_arg, true, true, PkgVisited(digest), "restore", json_mode)
+            }
             let created = pkg_materialize(root, digest, raw_buf, entries, "restore", json_mode)
             wysna_host_close(raw_buf)
             let cached = pkg_cache_dir(cache_arg) + "/" + digest + ".tar"
@@ -1178,11 +1187,7 @@ fn pkg_lookup_registry_version(reg_spec: str, pkg_name: str, req_ver: str, offli
     return [resolved_ver, resolved_url, expected_sha]
 }
 
-fn pkg_parse_declared_deps(manifest_path: str, subcmd: str, json_mode: bool) -> list[PkgDeclaredDep] {
-    let raw = read_file(manifest_path) else err {
-        pkg_fail(subcmd, json_mode, "W5004", "cannot read manifest: " + err.message)
-        ""
-    }
+fn pkg_parse_declared_deps_text(raw: str) -> list[PkgDeclaredDep] {
     let raw_lines = schema_split_lines(raw)
     let mut deps: list[PkgDeclaredDep] = []
     let mut cur_idx = -1
@@ -1230,6 +1235,112 @@ fn pkg_parse_declared_deps(manifest_path: str, subcmd: str, json_mode: bool) -> 
         }
     }
     return deps
+}
+
+fn pkg_parse_declared_deps(manifest_path: str, subcmd: str, json_mode: bool) -> list[PkgDeclaredDep] {
+    let raw = read_file(manifest_path) else err {
+        pkg_fail(subcmd, json_mode, "W5004", "cannot read manifest: " + err.message)
+        ""
+    }
+    return pkg_parse_declared_deps_text(raw)
+}
+
+fn pkg_find_manifest_entry_text(entries: list[PkgEntry], raw_buf: opaque) -> str {
+    for e in entries {
+        if e.path == "wysna.toml" {
+            let b = wysna_host_buffer_new()
+            for k in 0..e.size { wysna_host_buffer_append(b, wysna_host_buffer_get(raw_buf, e.offset + k)) }
+            let s = if e.size > 0 { lsp_buf_to_str(b, e.size) } else { "" }
+            wysna_host_close(b)
+            return s
+        }
+    }
+    return ""
+}
+
+class PkgVisited {
+    shas: list[str]
+
+    fn init(initial: str) {
+        let mut s: list[str] = []
+        if initial != "" { s.append(initial) }
+        this.shas = s
+    }
+}
+
+fn pkg_hoist_declared_deps(
+    declared: list[PkgDeclaredDep],
+    src_root: str,
+    host_root: str,
+    reg_arg: str,
+    cache_arg: str,
+    offline: bool,
+    frozen: bool,
+    visited: PkgVisited,
+    subcmd: str,
+    json_mode: bool,
+) -> unit {
+    let cache_dir = pkg_cache_dir(cache_arg)
+    for dep in declared {
+        let mut eff_sha = dep.sha256
+        if eff_sha == "" and len(dep.rel_path) == 71 and proj_str_starts_with(dep.rel_path, "vendor/") and pkg_is_hex64(slice(dep.rel_path, 7, 71)) {
+            eff_sha = slice(dep.rel_path, 7, 71)
+        }
+        if eff_sha != "" and tool_str_contains(visited.shas, eff_sha) {
+            continue
+        }
+        if eff_sha != "" and pkg_is_dir_ready(host_root + "/vendor/" + eff_sha) {
+            visited.shas.append(eff_sha)
+            let ex_toml = read_file(host_root + "/vendor/" + eff_sha + "/wysna.toml") else err { "" }
+            if ex_toml != "" {
+                pkg_hoist_declared_deps(pkg_parse_declared_deps_text(ex_toml), host_root, host_root, reg_arg, cache_arg, offline, frozen, visited, subcmd, json_mode)
+            }
+            continue
+        }
+        let mut raw_buf = wysna_host_buffer_new()
+        wysna_host_close(raw_buf)
+        let mut next_src_root = ""
+        let cached = if eff_sha != "" { cache_dir + "/" + eff_sha + ".tar" } else { "" }
+        if eff_sha != "" and pkg_is_file(cached) {
+            raw_buf = pkg_acquire_archive(eff_sha, "", cache_arg, subcmd, json_mode)
+            next_src_root = if src_root != "" and dep.rel_path != "" and pkg_is_dir_ready(src_root + "/" + dep.rel_path) { src_root } else { "" }
+        } elif src_root != "" and dep.rel_path != "" and pkg_is_dir_ready(src_root + "/" + dep.rel_path) {
+            let sub_m = proj_parse_manifest_at_with_host(src_root + "/" + dep.rel_path + "/wysna.toml", [], src_root)
+            if not sub_m.ok { pkg_fail(subcmd, json_mode, sub_m.err_code, sub_m.err_msg) }
+            let sub_paths = pkg_pack_loaded_to_file_list(sub_m, subcmd, json_mode)
+            raw_buf = pkg_pack_manifest_to_buf(sub_m, sub_paths, subcmd, json_mode)
+            next_src_root = src_root
+        } elif not frozen and not offline and (dep.url != "" or dep.version != "") {
+            let mut dl_url = dep.url
+            if dl_url == "" {
+                let eff_reg = if dep.registry != "" { dep.registry } else { reg_arg }
+                let looked = pkg_lookup_registry_version(eff_reg, dep.alias, dep.version, offline, subcmd, json_mode)
+                if eff_sha != "" and looked[2] != eff_sha {
+                    pkg_fail(subcmd, json_mode, "W5005", "registry SHA-256 differs from pinned sha256 for '" + dep.alias + "'")
+                }
+                eff_sha = looked[2]
+                dl_url = looked[1]
+            }
+            raw_buf = pkg_fetch_url_to_buf(dl_url, offline, 41943040, subcmd, json_mode)
+        } else {
+            pkg_fail(subcmd, json_mode, "W5004", "transitive dependency '" + dep.alias + "' is unavailable in cache; install without --offline/--frozen or add a url")
+        }
+
+        let actual_sha = pkg_buf_sha256_hex(raw_buf)
+        if eff_sha != "" and actual_sha != eff_sha {
+            wysna_host_close(raw_buf)
+            pkg_fail(subcmd, json_mode, "W5005", "transitive dependency SHA-256 mismatch for '" + dep.alias + "'")
+        }
+        visited.shas.append(actual_sha)
+        let sub_entries = pkg_inspect_archive(raw_buf, subcmd, json_mode)
+        let _c = pkg_cache_store_buf(actual_sha, raw_buf, cache_arg, subcmd, json_mode)
+        let sub_text = pkg_find_manifest_entry_text(sub_entries, raw_buf)
+        if sub_text != "" {
+            pkg_hoist_declared_deps(pkg_parse_declared_deps_text(sub_text), next_src_root, host_root, reg_arg, cache_arg, offline, frozen, visited, subcmd, json_mode)
+        }
+        let _created = pkg_materialize(host_root, actual_sha, raw_buf, sub_entries, subcmd, json_mode)
+        wysna_host_close(raw_buf)
+    }
 }
 
 fn pkg_upsert_dependency(manifest_path: str, alias: str, relative: str, version: str, url: str, sha256: str, registry: str, replace_existing: bool, validate_full: bool, expect_sha: str, subcmd: str, json_mode: bool) -> bool {
@@ -1387,6 +1498,7 @@ fn pkg_cmd_add_smart(args: list[str], is_top_level: bool, json_mode: bool) -> un
     let mut rec_ver = ""
     let mut rec_reg = ""
     let mut expected_sha = digest
+    let mut local_dep_root = ""
 
     if pkg_is_url(spec) {
         rec_url = spec
@@ -1396,6 +1508,7 @@ fn pkg_cmd_add_smart(args: list[str], is_top_level: bool, json_mode: bool) -> un
         if proj_is_dir(abs_cand) and proj_is_readable_file(abs_cand + "/wysna.toml") {
             let dep_m = proj_load_manifest(abs_cand + "/wysna.toml")
             if not dep_m.ok { pkg_fail("add", json_mode, dep_m.err_code, dep_m.err_msg) }
+            local_dep_root = dep_m.root
             let paths = pkg_pack_loaded_to_file_list(dep_m, "add", json_mode)
             raw_buf = pkg_pack_manifest_to_buf(dep_m, paths, "add", json_mode)
         } elif pkg_is_file(abs_cand) {
@@ -1429,10 +1542,14 @@ fn pkg_cmd_add_smart(args: list[str], is_top_level: bool, json_mode: bool) -> un
     }
     let entries = pkg_inspect_archive(raw_buf, "add", json_mode)
     let _cached = pkg_cache_store_buf(actual_sha, raw_buf, cache_arg, "add", json_mode)
+    let staged_toml = pkg_find_manifest_entry_text(entries, raw_buf)
+    if staged_toml != "" {
+        pkg_hoist_declared_deps(pkg_parse_declared_deps_text(staged_toml), local_dep_root, root, reg_arg, cache_arg, offline, false, PkgVisited(actual_sha), "add", json_mode)
+    }
     let _created = pkg_materialize(root, actual_sha, raw_buf, entries, "add", json_mode)
     wysna_host_close(raw_buf)
 
-    let mat_m = proj_parse_manifest_at(root + "/vendor/" + actual_sha + "/wysna.toml", [])
+    let mat_m = proj_parse_manifest_at_with_host(root + "/vendor/" + actual_sha + "/wysna.toml", [], root)
     if not mat_m.ok { pkg_fail("add", json_mode, mat_m.err_code, mat_m.err_msg) }
     if rec_ver == "" { rec_ver = mat_m.version }
     let dep_alias = if alias_arg != "" { alias_arg } else { mat_m.name }
@@ -1534,6 +1651,10 @@ fn pkg_cmd_install(args: list[str], json_mode: bool) -> unit {
             let target_rel = if dep.rel_path != "" { dep.rel_path } else { "vendor/" + eff_sha }
             let target_abs = root + "/" + target_rel
             if pkg_is_dir_ready(target_abs) {
+                let ex_toml = read_file(target_abs + "/wysna.toml") else err { "" }
+                if ex_toml != "" {
+                    pkg_hoist_declared_deps(pkg_parse_declared_deps_text(ex_toml), root, root, reg_arg, cache_arg, offline, frozen, PkgVisited(eff_sha), "install", json_mode)
+                }
                 existing_count = existing_count + 1
                 results_json.append("{\"alias\":" + diag_json_quote(dep.alias) + ",\"archive_sha256\":" + diag_json_quote(eff_sha) + ",\"path\":" + diag_json_quote(target_abs) + ",\"created\":false}")
                 continue
@@ -1569,6 +1690,10 @@ fn pkg_cmd_install(args: list[str], json_mode: bool) -> unit {
                 let _cpath = pkg_cache_store_buf(eff_sha, raw_buf, cache_arg, "install", json_mode)
             }
             let entries = pkg_inspect_archive(raw_buf, "install", json_mode)
+            let staged_toml = pkg_find_manifest_entry_text(entries, raw_buf)
+            if staged_toml != "" {
+                pkg_hoist_declared_deps(pkg_parse_declared_deps_text(staged_toml), root, root, reg_arg, cache_arg, offline, frozen, PkgVisited(eff_sha), "install", json_mode)
+            }
             let created = pkg_materialize(root, eff_sha, raw_buf, entries, "install", json_mode)
             wysna_host_close(raw_buf)
             if created { installed_count = installed_count + 1 } else { existing_count = existing_count + 1 }
@@ -1589,6 +1714,10 @@ fn pkg_cmd_install(args: list[str], json_mode: bool) -> unit {
             }
             let entries = pkg_inspect_archive(raw_buf, "install", json_mode)
             let _cpath = pkg_cache_store_buf(rsha, raw_buf, cache_arg, "install", json_mode)
+            let staged_toml = pkg_find_manifest_entry_text(entries, raw_buf)
+            if staged_toml != "" {
+                pkg_hoist_declared_deps(pkg_parse_declared_deps_text(staged_toml), root, root, reg_arg, cache_arg, offline, frozen, PkgVisited(rsha), "install", json_mode)
+            }
             let created = pkg_materialize(root, rsha, raw_buf, entries, "install", json_mode)
             wysna_host_close(raw_buf)
             up_aliases.append(dep.alias)
@@ -1763,7 +1892,7 @@ fn pkg_cmd_list(args: list[str], json_mode: bool) -> unit {
             let cand_dir = root + "/" + eff_path
             if pkg_is_dir_ready(cand_dir) {
                 installed = true
-                let dm = proj_parse_manifest_at(cand_dir + "/wysna.toml", [])
+                let dm = proj_parse_manifest_at_with_host(cand_dir + "/wysna.toml", [], root)
                 if dm.ok {
                     pkg_name = dm.name
                     if pkg_ver == "" { pkg_ver = dm.version }

@@ -170,6 +170,13 @@ fn proj_is_dir(p: str) -> bool {
     return proj_path_exists(p) and not proj_is_readable_file(p)
 }
 
+fn proj_str_starts_with(s: str, prefix: str) -> bool {
+    let ns = len(s)
+    let np = len(prefix)
+    if ns < np { return false }
+    return slice(s, 0, np) == prefix
+}
+
 fn proj_str_ends_with(s: str, suffix: str) -> bool {
     let ns = len(s)
     let nf = len(suffix)
@@ -650,6 +657,10 @@ fn proj_parse_inline_preopens(raw_val: str, root_canon: str, target_label: str) 
 }
 
 fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> ProjectManifest {
+    return proj_parse_manifest_at_with_host(abs_manifest_path, visit_stack, "")
+}
+
+fn proj_parse_manifest_at_with_host(abs_manifest_path: str, visit_stack: list[str], host_root: str) -> ProjectManifest {
     let norm_m = module_normalize(abs_manifest_path)
     let raw = read_file(norm_m) else err {
         let fail_m = ProjectManifest(norm_m, module_directory(norm_m))
@@ -663,6 +674,8 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
     } else { dir_with_slash }
     let canon_root = module_canonical_resolved(root_raw)
     let root = if canon_root != "" { canon_root } else { root_raw }
+    let canon_host = if host_root != "" { module_canonical_resolved(host_root) } else { "" }
+    let eff_host_in = if canon_host != "" { canon_host } else { host_root }
 
     for active in visit_stack {
         if active == root {
@@ -976,7 +989,11 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
         }
         let drel = proj_safe_rel_path(d.rel_path, dlabel + ".path")
         if drel[0] != "1" { return proj_fail(m, "W5002", drel[1]) }
-        let dcont = proj_contained_existing(root, drel[1], dlabel + ".path")
+        let eff_host = if eff_host_in != "" { eff_host_in } else { root }
+        let mut dcont = proj_contained_existing(root, drel[1], dlabel + ".path")
+        if dcont[0] != "1" and eff_host_in != "" and (drel[1] == "vendor" or proj_str_starts_with(drel[1], "vendor/")) {
+            dcont = proj_contained_existing(eff_host_in, drel[1], dlabel + ".path")
+        }
         if dcont[0] != "1" {
             if d.url != "" or d.version != "" or d.sha256 != "" {
                 return proj_fail(m, "W5002", dlabel + " is not installed at '" + drel[1] + "'; run 'wysna install'")
@@ -987,7 +1004,7 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
         let mut next_stack: list[str] = []
         for s_item in visit_stack { next_stack.append(s_item) }
         next_stack.append(root)
-        let dep_manifest = proj_parse_manifest_at(dcont[1] + "/wysna.toml", next_stack)
+        let dep_manifest = proj_parse_manifest_at_with_host(dcont[1] + "/wysna.toml", next_stack, eff_host)
         if not dep_manifest.ok { return proj_fail(m, dep_manifest.err_code, dep_manifest.err_msg) }
         d.rel_path = drel[1]
         d.abs_root = dcont[1]
@@ -1431,7 +1448,7 @@ fn proj_collect_all_deps(m: ProjectManifest) -> list[ProjectDep] {
         }
         if cur.abs_root != "" and not tool_str_contains(visited_roots, cur.abs_root) {
             visited_roots.append(cur.abs_root)
-            let sub = proj_parse_manifest_at(cur.abs_root + "/wysna.toml", [])
+            let sub = proj_parse_manifest_at_with_host(cur.abs_root + "/wysna.toml", [], m.root)
             if sub.ok {
                 for sd in sub.deps {
                     queue.append(sd)
