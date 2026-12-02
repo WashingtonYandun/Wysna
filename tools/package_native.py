@@ -31,6 +31,92 @@ SDK_COMPONENT_BUILD_TIMEOUT_SECONDS = 600
 DEFAULT_COMPILER_CHUNKS = 16
 DEFAULT_MAX_WORKERS_CAP = 4
 
+_ZIG_ALWAYS_KEEP_INCLUDE = frozenset({"generic-musl", "wasm-wasi-musl", "any-wasi-any"})
+_ZIG_HOST_INCLUDE = {
+    "x86_64-windows": frozenset({"any-windows-any", "x86_64-windows-gnu", "x86_64-windows-any"}),
+    "aarch64-macos": frozenset({"any-macos-any", "aarch64-macos-none", "aarch64-macos-any"}),
+    "x86_64-macos": frozenset({"any-macos-any", "x86_64-macos-none", "x86_64-macos-any"}),
+    "x86_64-linux": frozenset({"any-linux-any", "x86_64-linux-musl", "x86_64-linux-any", "x86-linux-any"}),
+    "aarch64-linux": frozenset({"any-linux-any", "aarch64-linux-musl", "aarch64-linux-any"}),
+}
+
+
+def _tree_stats(root: Path) -> tuple[int, int]:
+    files = 0
+    total_bytes = 0
+    for path in root.rglob("*"):
+        if path.is_file():
+            files += 1
+            total_bytes += path.stat().st_size
+    return files, total_bytes
+
+
+def _remove_tree(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        def _on_error(func, target, _exc):
+            os.chmod(target, 0o700)
+            func(target)
+        shutil.rmtree(path, onerror=_on_error)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+
+
+def prune_zig_toolchain(zig_root: Path, host: str) -> dict[str, int]:
+    """Prune unused cross-target C++/glibc/foreign headers while retaining host, WASI, and notices."""
+    if host not in _ZIG_HOST_INCLUDE:
+        raise ValueError("No Zig pruning profile defined for host: " + host)
+    before_files, before_bytes = _tree_stats(zig_root)
+    always_prune = (
+        "doc",
+        "lib/docs",
+        "lib/libcxx",
+        "lib/libcxxabi",
+        "lib/libtsan",
+        "lib/fuzzer",
+        "lib/libc/glibc",
+        "lib/libc/freebsd",
+        "lib/libc/netbsd",
+    )
+    for rel in always_prune:
+        _remove_tree(zig_root / rel)
+
+    if not host.endswith("-windows"):
+        _remove_tree(zig_root / "lib/libc/mingw")
+    else:
+        for arch_dir in ("lib32", "libarm32", "libarm64"):
+            _remove_tree(zig_root / "lib/libc/mingw" / arch_dir)
+
+    if not host.endswith("-macos"):
+        _remove_tree(zig_root / "lib/libc/darwin")
+
+    musl_arch = zig_root / "lib/libc/musl/arch"
+    if musl_arch.is_dir():
+        keep_musl_arches = {"generic", "wasm32", "wasm"}
+        if host == "x86_64-linux":
+            keep_musl_arches.add("x86_64")
+        elif host == "aarch64-linux":
+            keep_musl_arches.add("aarch64")
+        for entry in list(musl_arch.iterdir()):
+            if entry.is_dir() and entry.name not in keep_musl_arches:
+                _remove_tree(entry)
+
+    include_root = zig_root / "lib/libc/include"
+    if include_root.is_dir():
+        keep_includes = _ZIG_ALWAYS_KEEP_INCLUDE | _ZIG_HOST_INCLUDE[host]
+        for entry in list(include_root.iterdir()):
+            if entry.is_dir() and entry.name not in keep_includes:
+                _remove_tree(entry)
+
+    after_files, after_bytes = _tree_stats(zig_root)
+    return {
+        "before_files": before_files,
+        "after_files": after_files,
+        "removed_files": before_files - after_files,
+        "before_bytes": before_bytes,
+        "after_bytes": after_bytes,
+        "removed_bytes": before_bytes - after_bytes,
+    }
+
 
 def _resolve_positive_int_setting(cli_value, env_name: str, default_value: int, label: str) -> int:
     if cli_value is not None:
@@ -108,6 +194,14 @@ def assemble(output, cache, *, source_commit=None, compiler_chunks=None, jobs=No
         zig = stage / ("toolchain/zig/zig" + suffix)
         if not zig.is_file() or not (stage / "toolchain/zig/LICENSE").is_file():
             raise ValueError("Toolchain is missing its compiler or license")
+        prune_stats = prune_zig_toolchain(stage / "toolchain/zig", host)
+        print(
+            f"Pruned toolchain/zig ({host}): {prune_stats['removed_files']} files "
+            f"({prune_stats['removed_bytes'] / 1048576:.1f} MB) removed; "
+            f"{prune_stats['after_files']} files ({prune_stats['after_bytes'] / 1048576:.1f} MB) kept",
+            file=sys.stderr,
+            flush=True,
+        )
         (stage / "runtime").mkdir()
         for header in sorted(path for path in (ROOT / "runtime").iterdir() if path.suffix in (".h", ".def")):
             shutil.copy2(header, stage / "runtime" / header.name)
@@ -203,14 +297,29 @@ def assemble(output, cache, *, source_commit=None, compiler_chunks=None, jobs=No
             raise RuntimeError("Native SDK linking failed for compiler:\n" + linked_compiler.stderr)
         if os.name == "nt":
             (stage / "open-terminal.cmd").write_text(
-                '@echo off\nset "PATH=%~dp0bin;%PATH%"\ncd /d "%USERPROFILE%"\ncmd /k\n', encoding="utf-8")
+                "@echo off\r\n"
+                "title Wysna Native SDK\r\n"
+                'set "PATH=%~dp0bin;%PATH%"\r\n'
+                "echo Wysna Native SDK\r\n"
+                '"%~dp0bin\\wysna.exe" --version\r\n'
+                "echo.\r\n"
+                "echo Quick commands:\r\n"
+                "echo   wysna project new hello\r\n"
+                "echo   wysna run hello.wysna\r\n"
+                "echo   wysna build hello.wysna -o hello.exe\r\n"
+                "echo.\r\n"
+                'if /I "%~1"=="--no-spawn" goto :eof\r\n'
+                'cd /d "%USERPROFILE%"\r\n'
+                "cmd /k\r\n",
+                encoding="utf-8",
+            )
         shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
         shutil.copy2(ROOT / "docs/NATIVE_SDK.md", stage / "README.md")
         for document in ("MIR_DESIGN.md", "ENGINE_PARITY_MATRIX.md"):
             shutil.copy2(ROOT / "docs" / document, stage / document)
         (stage / "THIRD_PARTY.txt").write_text(
             "This SDK includes Zig/LLVM and bundled libraries under their original licenses.\n"
-            "The complete toolchain and license notices are retained in toolchain/zig.\n"
+            "The bundled Zig/LLVM C99 toolchain, target runtime libraries, and license notices are retained in toolchain/zig.\n"
             "No CPython runtime or Wysna Seed implementation is included.\n", encoding="utf-8")
         if (bootstrap_fingerprint(ROOT)[0] != bootstrap["fingerprint"]
                 or any(sha256(ROOT / name) != expected for name, expected in source_inputs.items())):

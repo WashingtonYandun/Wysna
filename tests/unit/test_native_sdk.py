@@ -14,7 +14,7 @@ from compiler.Bootstrap import BootstrapArtifacts, ensure_selfhost_compiler_bina
 from common.Platform import compiler_command, executable_name, native_stack_link_args
 from runtime import HostAbi
 from tools.package_components import extract
-from tools.package_native import COMPONENTS, assemble, host_platform
+from tools.package_native import COMPONENTS, assemble, host_platform, prune_zig_toolchain
 from tools.validate_native_sdk import isolated_environment, terminal_bytes
 
 
@@ -247,6 +247,50 @@ int main(int argc, char** argv) {
             finally:
                 HostAbi.close(incoming)
                 HostAbi.close(outgoing)
+
+    def test_prune_zig_toolchain_preserves_host_wasi_and_licenses(self):
+        cases = (
+            (
+                'x86_64-windows',
+                'zig.exe',
+                ['lib/libc/include/any-windows-any', 'lib/libc/include/generic-musl', 'lib/libc/include/wasm-wasi-musl', 'lib/libc/mingw/lib64', 'lib/libc/mingw/COPYING', 'lib/libc/wasi/LICENSE'],
+                ['doc', 'lib/docs', 'lib/libcxx', 'lib/libcxxabi', 'lib/libtsan', 'lib/libc/glibc', 'lib/libc/darwin', 'lib/libc/freebsd', 'lib/libc/mingw/lib32', 'lib/libc/include/any-linux-any', 'lib/libc/include/any-macos-any', 'lib/libc/musl/arch/mips'],
+            ),
+            (
+                'aarch64-macos',
+                'zig',
+                ['lib/libc/include/any-macos-any', 'lib/libc/include/generic-musl', 'lib/libc/include/wasm-wasi-musl', 'lib/libc/darwin', 'lib/libc/wasi/LICENSE', 'lib/libc/musl/arch/generic'],
+                ['doc', 'lib/libcxx', 'lib/libc/glibc', 'lib/libc/mingw', 'lib/libc/include/any-windows-any', 'lib/libc/include/x86_64-linux-musl', 'lib/libc/musl/arch/x86_64'],
+            ),
+            (
+                'x86_64-linux',
+                'zig',
+                ['lib/libc/include/any-linux-any', 'lib/libc/include/x86_64-linux-musl', 'lib/libc/include/x86-linux-any', 'lib/libc/include/generic-musl', 'lib/libc/include/wasm-wasi-musl', 'lib/libc/musl/arch/x86_64', 'lib/libc/musl/arch/generic'],
+                ['doc', 'lib/libcxx', 'lib/libc/glibc', 'lib/libc/mingw', 'lib/libc/darwin', 'lib/libc/include/any-windows-any', 'lib/libc/include/aarch64-linux-musl', 'lib/libc/musl/arch/aarch64'],
+            ),
+        )
+        for host, bin_name, kept_rels, pruned_rels in cases:
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as temporary:
+                zig_root = Path(temporary) / 'zig'
+                zig_root.mkdir()
+                (zig_root / bin_name).write_bytes(b'zig-binary')
+                (zig_root / 'LICENSE').write_text('MIT\n', encoding='utf-8')
+                for rel in kept_rels + pruned_rels:
+                    target = zig_root / rel
+                    if target.suffix or target.name in ('LICENSE', 'COPYING'):
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text('keep\n', encoding='utf-8')
+                    else:
+                        target.mkdir(parents=True, exist_ok=True)
+                        (target / 'sample.h').write_text('/* h */\n', encoding='utf-8')
+                stats = prune_zig_toolchain(zig_root, host)
+                self.assertGreater(stats['removed_files'], 0)
+                self.assertTrue((zig_root / bin_name).is_file())
+                self.assertTrue((zig_root / 'LICENSE').is_file())
+                for rel in kept_rels:
+                    self.assertTrue((zig_root / rel).exists(), f'{host} missing {rel}')
+                for rel in pruned_rels:
+                    self.assertFalse((zig_root / rel).exists(), f'{host} failed to prune {rel}')
 
 
 if __name__ == '__main__':
