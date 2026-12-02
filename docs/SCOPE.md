@@ -1,6 +1,6 @@
 # Product scope and maintenance policy
 
-Wysna is a compiled general-purpose programming language for deterministic software, automation, and AI-assisted systems. CLI applications, backend/automation pipelines, data processing, and shared native/WebAssembly logic are primary workflows. **Wysna 1.1.0** is the current stable release line (published across macOS, Linux, and Windows installers); see [Known Limits](KNOWN_LIMITS.md) for exact operational bounds and security boundaries.
+Wysna is a compiled general-purpose programming language for deterministic software, automation, and AI-assisted systems. CLI applications, backend/automation pipelines, data processing, and shared native/WebAssembly logic are primary workflows. **Wysna 1.2.0** is the current stable release line (published across macOS, Linux, and Windows installers); see [Known Limits](KNOWN_LIMITS.md) for exact operational bounds and security boundaries.
 
 ## Installation
 

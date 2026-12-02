@@ -4,7 +4,7 @@ description: >-
   Manage Wysna packages, dependencies, reusable libraries, and frameworks using npm-style commands (`wysna init`, `wysna add`, `wysna install`, `wysna remove`, `wysna packages`). Use when creating a project or library, adding/installing/removing dependencies, publishing tarballs or registries, or importing `pkg/<alias>/<module>`.
 ---
 
-# Wysna Packages & Libraries (`v1.1`)
+# Wysna Packages & Libraries (`v1.2`)
 
 Wysna uses `wysna.toml` (manifest), `wysna.lock` (SHA-256 content-addressed lockfile), `vendor/<sha256>/` (immutable materialized packages), and a content-addressed cache — matching npm ergonomics without unpinned remote scripts or lifecycle hooks.
 

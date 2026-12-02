@@ -1,4 +1,4 @@
-# Wysna 1.1 Standard Library Reference (26 Modules)
+# Wysna 1.2 Standard Library Reference (26 Modules)
 
 Import standard modules with `import "std/<name>"` or selectively via `from "std/<name>" use { ... }`.
 

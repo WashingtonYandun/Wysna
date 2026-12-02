@@ -1,4 +1,4 @@
-# Wysna 1.1 Complete Syntax & Semantics Reference
+# Wysna 1.2 Complete Syntax & Semantics Reference
 
 ## 1. Reserved Keywords (32 Total)
 

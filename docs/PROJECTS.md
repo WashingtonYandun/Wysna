@@ -27,10 +27,10 @@ manifest_version = 1
 [package]
 name = "example-tool"
 version = "0.1.0"
-language = "1.1"
+language = "1.2"
 
 [toolchain]
-compiler = "1.1.0"
+compiler = "1.2.0"
 stdlib = "bundled"
 
 [sources]
