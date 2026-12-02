@@ -1,73 +1,73 @@
-# Comparativo de ejecución y compilación
+# Runtime and Compilation Comparison
 
-Este directorio contiene los programas, el runner y el generador de reportes (`render.py`). Para generar resultados locales (`results-local.json`, `encoding-local.json` y `report-local.html`) sin red una vez descargados los paquetes, sigue las instrucciones de reproducción abajo.
+This directory contains the benchmark programs, runner, and report generator (`render.py`). To generate local results (`results-local.json`, `encoding-local.json`, and `report-local.html`) offline once dependencies are fetched, follow the reproduction instructions below.
 
-## Medición del 24 de noviembre de 2026
+## Measurement from November 24, 2026
 
-Apple M3, macOS ARM64. Se registraron 1.050 procesos y se pasaron 56 comprobaciones previas. Los dos SDK de Wysna se midieron en la misma ronda.
+Apple M3, macOS ARM64. Recorded 1,050 processes and passed 56 pre-flight validation checks. Both Wysna SDKs were measured in the same round.
 
-- **JSON con 10.000 registros.** 186,08 → 16,25 ms. RSS pico mediano de 5,05 a 4,80 MiB.
-- **Recompilación del CLI editado.** 366,90 → 137,42 ms.
-- **Serialización de Unicode sin escapes.** 6,02 → 2,56 ms al comparar con el SDK del PR #189.
-- **Arranque y tamaño de CLI.** 1,91 → 2,01 ms. Binario release de 67,5 a 88,3 KiB.
-- **Rollback grande.** 9,07 → 9,43 ms. Go y Rust registraron 5,11 y 4,13 ms.
-- **Java.** 24,43 ms de arranque de JVM, 67,76 ms en JSON grande y 41,98 ms en rollback grande.
+- **JSON with 10,000 records.** 186.08 -> 16.25 ms. Median peak RSS reduced from 5.05 to 4.80 MiB.
+- **Edited CLI rebuild.** 366.90 -> 137.42 ms.
+- **Unescaped Unicode serialization.** 6.02 -> 2.56 ms compared against the PR #189 SDK.
+- **CLI startup and binary size.** 1.91 -> 2.01 ms. Release binary from 67.5 to 88.3 KiB.
+- **Large rollback.** 9.07 -> 9.43 ms. Go and Rust recorded 5.11 and 4.13 ms.
+- **Java.** 24.43 ms JVM startup, 67.76 ms on large JSON, and 41.98 ms on large rollback.
 
-Los scripts `run.py`, `encode.py` y `render.py` reproducen los archivos `results-local.json`, `encoding-local.json` y `report-local.html` localmente.
+The scripts `run.py`, `encode.py`, and `render.py` reproduce `results-local.json`, `encoding-local.json`, and `report-local.html` locally.
 
-## Reproducción
+## Reproduction
 
-En macOS ARM64 compara C (`clang -O3`), dos SDK nativos de Wysna, Go, Rust, Python, JavaScript, Java y (opcionalmente) ZeroLang (`zero 0.3.4`). Para repetir el protocolo instala Python 3.11 o superior, Node.js, el JDK, Go, Rust con Cargo, `clang` y el SDK de Wysna. Usa las versiones del informe para repetir la medición en condiciones comparables.
+On macOS ARM64 this compares C (`clang -O3`), two native Wysna SDKs, Go, Rust, Python, JavaScript, Java, and (optionally) ZeroLang (`zero 0.3.4`). To repeat the protocol, install Python 3.11+, Node.js, a JDK, Go, Rust with Cargo, `clang`, and the Wysna SDK. Match the tool versions recorded in the report for comparable conditions.
 
-ZeroLang se detecta automáticamente vía `--zero` (`PATH` o `~/.zero/bin/zero`) y puede omitirse explícitamente con `--no-zero`. C (`clang -O3 -std=c99 -lm`) se detecta con `--cc` y puede omitirse con `--no-c`. Por equivalencia estricta, `zero v0.3.4` se mide en `startup`, `sieve` (`100.000 × 20`), `base64` (`16 KiB × 40`), recompilación de CLI editado, tamaño binario y diagnóstico JSON (`zero check --json`), mientras que las cargas con `f64` (`nbody`, `mandelbrot`, `matmul`) o memoria dinámica (`binary_trees`, `storage`, `csv_agg`, `json`, `ledger`) quedan registradas en `unsupported_workloads` (`BLD004` sin `f64` ni `GeneralAlloc`/`PageAlloc`, `MEM003` de 128 KiB por frame).
+ZeroLang is auto-detected via `--zero` (`PATH` or `~/.zero/bin/zero`) and can be explicitly skipped with `--no-zero`. C (`clang -O3 -std=c99 -lm`) is detected via `--cc` and can be skipped with `--no-c`. By strict equivalence, `zero v0.3.4` is measured on `startup`, `sieve` (`100,000 × 20`), `base64` (`16 KiB × 40`), edited CLI rebuild, binary size, and JSON diagnostics (`zero check --json`), whereas workloads using `f64` (`nbody`, `mandelbrot`, `matmul`) or dynamic memory (`binary_trees`, `storage`, `csv_agg`, `json`, `ledger`) are recorded under `unsupported_workloads` (`BLD004` without `f64` or `GeneralAlloc`/`PageAlloc`, `MEM003` 128 KiB per frame limit).
 
-Usa `--workloads` (`all`, `core`, `extended`, o una lista separada por comas como `--workloads=startup,sieve,base64`) para ejecutar campañas parciales o completas. En Linux, `./bench/cross_language/perf_linux.sh <binario> [args...]` envuelve `perf stat` para capturar ciclos, IPC, fallos de caché y predicción de saltos sin tocar el código fuente.
+Use `--workloads` (`all`, `core`, `extended`, or a comma-separated list like `--workloads=startup,sieve,base64`) to run partial or full campaigns. On Linux, `./bench/cross_language/perf_linux.sh <binary> [args...]` wraps `perf stat` to capture cycles, IPC, cache misses, and branch mispredictions without touching source code.
 
-Todas las cargas imprimen un checksum determinista verificado por `assert_output()` antes de registrar tiempos (evitando *Dead Code Elimination* en LLVM/GCC/Go/JIT) y resumen `p50_ms`, `p95_ms`, `stddev_ms` y `p50_rss_bytes`.
+All workloads print a deterministic checksum verified by `assert_output()` before recording timings (preventing Dead Code Elimination in LLVM/GCC/Go/JIT) and summarize `p50_ms`, `p95_ms`, `stddev_ms`, and `p50_rss_bytes`.
 
-Para Java necesitas [Jackson Core 2.21.5](https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-core/2.21.5/jackson-core-2.21.5.jar). El runner valida su SHA-256 y usa el JAR local. El paquete ocupa espacio aparte de los archivos `.class`, y sólo se carga en la prueba de JSON.
+Java requires [Jackson Core 2.21.5](https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-core/2.21.5/jackson-core-2.21.5.jar). The runner validates its SHA-256 checksum and uses the local JAR. The package occupies space separately from `.class` files and is loaded only in the JSON benchmark.
 
-Ejecuta desde la raíz del repositorio.
+Run from the repository root:
 
 ```sh
 cargo fetch --locked --manifest-path bench/cross_language/cases/rust/json/Cargo.toml
 python3 bench/cross_language/run.py \
-  --wysna /ruta/al/sdk-nuevo/bin/wysna \
-  --baseline-wysna /ruta/al/sdk-0.9.0/bin/wysna \
-  --jackson /ruta/al/jackson-core-2.21.5.jar \
+  --wysna /path/to/new-sdk/bin/wysna \
+  --baseline-wysna /path/to/sdk-0.9.0/bin/wysna \
+  --jackson /path/to/jackson-core-2.21.5.jar \
   --output bench/cross_language/results-local.json
 python3 bench/cross_language/render.py bench/cross_language/results-local.json \
   --output bench/cross_language/report-local.html
 ```
 
-`--baseline-wysna` añade el SDK anterior a la misma ronda de medición. Las opciones `--go`, `--rustc`, `--cargo`, `--node`, `--java` y `--javac` admiten rutas explícitas. `--cargo-home` permite seleccionar una caché de Cargo aislada. El runner compila Rust en modo offline una vez descargadas las dependencias. Cada ejecución comprueba la salida y el código de retorno antes de guardar métricas.
+`--baseline-wysna` adds the previous SDK to the same measurement round. `--go`, `--rustc`, `--cargo`, `--node`, `--java`, and `--javac` accept explicit paths. `--cargo-home` selects an isolated Cargo cache. The runner compiles Rust offline once dependencies are fetched. Every run verifies stdout and exit status before recording metrics.
 
-## Qué mide
+## What Is Measured
 
-- **Arranque.** Lanza un proceso, escribe `ready` y termina.
-- **JSON.** Lee el mismo array con 1.000 o 10.000 objetos y devuelve el número de registros aceptados y rechazados y la suma de unidades aceptadas. Cada objeto tiene dos enteros y un booleano.
-- **Rollback.** Confirma un lote en memoria y rechaza otro de igual tamaño con un duplicado al final. Los dos tamaños suman 2.000 y 40.000 intentos de operación.
-- **Compilación.** Registra una compilación fría del programa JSON y cinco compilaciones del CLI mínimo tras editar un literal. En Java se mide `javac`, en Python `py_compile` y en JavaScript `node --check`.
+- **Startup.** Launches a process, prints `ready`, and exits.
+- **JSON.** Reads the same array of 1,000 or 10,000 objects and returns the count of accepted and rejected records plus the sum of accepted units. Each object has two integers and one boolean.
+- **Rollback.** Commits one in-memory batch and rejects another of equal size containing a duplicate at the end. Both sizes total 2,000 and 40,000 attempted operations.
+- **Compilation.** Records one cold build of the JSON program and five rebuilds of the minimal CLI after editing a literal. Measures `javac` for Java, `py_compile` for Python, and `node --check` for JavaScript.
 
-La latencia de ejecución incluye el arranque de cada proceso y la salida estándar. Java se mide como CLI de JVM nueva. Rust, Go y Wysna se miden como procesos nativos nuevos. El runner ejecuta las variantes en serie con un orden rotado y registra la memoria residente pico del proceso. Una compilación fría sirve como dato descriptivo.
+Runtime latency includes fresh process startup and standard output. Java is measured as a fresh JVM CLI process. Rust, Go, and Wysna are measured as fresh native processes. The runner executes variants serially in a rotated order and records peak process resident memory (RSS). A cold build is included as descriptive telemetry.
 
-Los fixtures del benchmark son sintéticos y se regeneran con el mismo código. Las medidas corresponden al hardware y perfil del informe. Las pruebas negativas comprueban JSON truncado, errores de tipo y tamaño de lote inválido. Los tests de conformidad de Wysna conservan los límites de entrada, nodos y profundidad, Unicode, y el overflow de enteros.
+Benchmark fixtures are synthetic and regenerated from the same source. Measurements reflect the hardware and profile reported. Negative tests verify truncated JSON, type errors, and invalid batch sizes. Wysna conformance tests preserve input, node, and depth limits, Unicode handling, and integer overflow checks.
 
-El comparativo se ejecuta con cero llamadas a modelos.
+The comparison runs with zero LLM model calls.
 
-## Serialización de JSON
+## JSON Serialization
 
-El experimento de serialización confronta el SDK del PR #189 y el SDK con la mejora de escapes. Usa dos entradas Unicode, una con escapes repartidos por el texto. Se comprueba la salida exacta y se guardan las muestras en `encoding.json`.
+The serialization experiment compares the PR #189 SDK against the string-span escape optimization. It uses two Unicode inputs, one with scattered escape sequences. Exact stdout matching is verified and samples are saved to `encoding.json`.
 
 ```sh
 python3 bench/cross_language/encode.py \
-  --reference /ruta/al/sdk-pr189/bin/wysna \
-  --candidate /ruta/al/sdk-nuevo/bin/wysna \
+  --reference /path/to/sdk-pr189/bin/wysna \
+  --candidate /path/to/new-sdk/bin/wysna \
   --output bench/cross_language/encoding-local.json
 python3 bench/cross_language/render.py bench/cross_language/results-local.json \
   --encoding bench/cross_language/encoding-local.json \
   --output bench/cross_language/report-local.html
 ```
 
-Para medir lectura, decodificación y agregación del SDK por etapas, ejecuta
-`python3 bench/cross_language/json_stages.py --wysna /ruta/al/sdk/bin/wysna --output json-stages-local.json`.
+To measure SDK file reading, decoding, and aggregation per stage, run
+`python3 bench/cross_language/json_stages.py --wysna /path/to/sdk/bin/wysna --output json-stages-local.json`.

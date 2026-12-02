@@ -106,11 +106,7 @@ wysna lsp
 
 `wysna inspect` enforces UTF-8 byte budgets via `--max-bytes` (`--source-offset` / `--offset`), returns resumable fetch handles in `omitted[].ref`, and surfaces `call_resolution` plus `analysis_boundaries` (`virtual-dispatch`, `indirect-call`, `c-ffi`) across `graph` and `inspect`. Both Seed and the Native SDK (`patch --symbol ... --old ... --new ...`, `patch --manifest ... --edits ...` accepting `source`, `symbol+replacement`, `symbol+old_text+new_text`, `symbol+hunks`, `hunks`, `create`, `delete`, and `wysna_patch` MCP) support checked surgical and multi-file workspace patches with unified diffs, impact selection, plan-hash validation (`W5005`), and staged publication with rollback if a later operation fails.
 
-Para comprobar restricciones entre clases, declara roles con un atributo
-tipado y reglas en `wysna.toml`. Usa `wysna_graph` con `manifest` y `role`
-para localizar clases. `wysna_project_check` y `wysna_patch` informan
-`W6101` si hay una arista prohibida y `W6102` si falta evidencia.
-[Contratos de arquitectura](ARCHITECTURE_CONTRACTS.md).
+To enforce constraints across classes, declare roles using a typed attribute and architecture rules in `wysna.toml`. Use `wysna_graph` with `manifest` and `role` to locate classes; `wysna_project_check` and `wysna_patch` report `W6101` for forbidden dependency edges and `W6102` when role evidence is missing. See [Architecture Contracts](ARCHITECTURE_CONTRACTS.md).
 
 `wysna patch` rejects stale `graph:...` hashes with `W5005` and verifies types in
 memory before mutating disk. When applying edits via Seed CLI or MCP (`wysna patch --apply`
@@ -121,72 +117,38 @@ and file permissions. External editors that write directly without using Wysna t
 not hold the cooperative lock; optimistic revision verification still rejects stale snapshots
 detected before replacement.
 
-### Consultar el contexto de un diagnóstico
+### Query Diagnostic Context
 
-Pasa el objeto `diagnostics[].primary_span` o `related[].span` directamente a
-`wysna inspect ARCHIVO --span 'JSON' --max-bytes 1024 --output-format=json-v1`.
-En MCP usa `wysna_inspect` con `path`, `span` y `max_bytes`. El resultado
-`wysna.inspect-span/1` incluye el rango original y los límites en bytes del
-fragmento devuelto. La consulta funciona sobre código con errores de tipos y
-rechaza un hash de fuente obsoleto con `W5005`.
+Pass `diagnostics[].primary_span` or `related[].span` directly to `wysna inspect FILE --span 'JSON' --max-bytes 1024 --output-format=json-v1`, or invoke MCP `wysna_inspect` with `path`, `span`, and `max_bytes`. `wysna.inspect-span/1` returns the original range and UTF-8 byte limits of the snippet; it works even on code with type errors and rejects stale source hashes with `W5005`.
 
-- En `W1005`, cada candidato incluye su ID y el rango de su declaración cuando
-  la fuente está disponible. Usa el ID para consultas semánticas y el rango
-  para leer el contexto sin resolver el nombre ambiguo.
-- En `W2001` y `W2005`, consulta el rango de la declaración en `related` para
-  ver la firma y usa `data` para identificar el tipo o argumento incorrecto.
-- En `W6102` con `unclassified_target`, la ubicación relacionada señala la
-  clase que requiere un rol. Para llamadas indirectas, consulta el sitio
-  primario y la frontera indicada en `data.boundary`.
+- On `W1005`, each candidate includes its ID and declaration span when source is available; use the ID for semantic queries and the span to read context without resolving ambiguity first.
+- On `W2001` and `W2005`, inspect the declaration span under `related` to read the signature and use `data` to pinpoint the mismatched type or argument.
+- On `W6102` with `unclassified_target`, `related` points to the class missing a role; for indirect calls, inspect both the call site and `data.boundary`.
 
-Tras preparar los cambios, usa un parche multiarchivo con `--test`. En
-código que aún tiene errores de tipos, especifica el cambio con `source`
-o `hunks` para enviar la revisión corregida.
+After preparing edits, run a multi-file patch with `--test`. For code still containing type errors, supply `source` or `hunks` to submit the corrected revision.
 
-### Probar el candidato antes de aplicar
+### Test the Candidate Before Applying
 
 ```sh
 wysna patch --manifest wysna.toml --edits changes.json --test --discover --output-format=json-v1
 wysna patch --manifest wysna.toml --edits changes.json --test --discover --apply --expect-plan-hash HASH --output-format=json-v1
 ```
 
-Usa `result.plan_hash` de la primera llamada como `HASH`. Con `--test`, Seed y el
-SDK nativo ejecutan `project test` sobre una copia temporal del candidato con sus
-datos de prueba y dependencias locales. Ejecutan toda la selección declarada
-y, con `--discover`, incluyen los casos descubiertos en `tests/`, incluso los
-creados por el candidato. `result.tests` indica qué cambios alcanza cada caso.
-Si el alcance no se puede demostrar, el caso queda como `uncertain` y se ejecuta.
-`result.test_timing_ms` separa la preparación del candidato del tiempo
-del ejecutor. El SDK nativo incluye `compile_ms` y `run_ms` por caso.
+Pass `result.plan_hash` from the first call as `HASH`. With `--test`, Seed and the Native SDK execute `project test` on an isolated temporary copy of the candidate with its test fixtures and local dependencies, running all declared cases (and discovered cases in `tests/`, including new ones created by the candidate, when `--discover` is set). `result.tests` reports which cases reach each edit (marking unprovable reach conservatively as `uncertain` and executing them). `result.test_timing_ms` separates candidate staging from runner time, while the Native SDK also reports per-case `compile_ms` and `run_ms`.
 
-`result.test_verification` vincula el estado, las duraciones, los motivos de
-fallo y los hashes de salida al plan y a la revisión del candidato. Una suite
-vacía, cancelada o fallida deja `written: false`. El paso de aplicación vuelve
-a ejecutar las pruebas. Si cambian los archivos de entrada desde la
-previsualización, se devuelve `W5005`. Guarda las salidas de las herramientas
-fuera del proyecto o en un directorio de compilación ignorado.
+`result.test_verification` binds status, durations, failure reasons, and output hashes to both the plan and candidate revision. An empty, canceled, or failing suite leaves `written: false`. The apply step re-runs tests before writing, returning `W5005` if inputs changed since preview. Store tool outputs outside the project root or inside an ignored build directory.
 
-En MCP, pasa `test: true` en `wysna_patch` y habilita `--allow-exec` al iniciar
-el servidor. La copia temporal aísla las escrituras relativas del proyecto.
-Las pruebas nativas conservan los permisos del proceso, incluido el acceso a
-rutas absolutas. Ejecuta suites de confianza.
+In MCP, pass `test: true` to `wysna_patch` and start the server with `--allow-exec`. Temporary staging isolates project-relative writes; native test runs retain host process permissions (including access to absolute paths), so execute trusted suites only.
 
-### Seleccionar el símbolo que se quiere consultar o editar
+### Selecting Symbols for Query or Patch
 
-Si un nombre corto coincide con varias declaraciones, `graph`, `inspect` y
-`patch` devuelven `W1005`. En `json-v1`, `diagnostics[].data.candidates`
-incluye `id`, `qualified_name`, `signature`, archivo y ubicación. Usa el
-`id` elegido como valor de `--symbol`. Para un parche con comprobación de
-revisión, usa también el `data.graph_hash` de esa consulta.
+If a short name matches multiple declarations, `graph`, `inspect`, and `patch` fail with `W1005`. Under `json-v1`, `diagnostics[].data.candidates` lists `id`, `qualified_name`, `signature`, file, and location; pass the chosen `id` to `--symbol` and use the matching `data.graph_hash` when applying a hash-locked patch.
 
-Consulta declaraciones importadas desde el archivo que las usa. Para editarlas
-con un parche de símbolo, abre el archivo que contiene la declaración y vuelve
-a obtener su hash. El parche verifica el archivo de destino antes de usar el
-rango de la declaración.
+Query imported declarations from the file that uses them; to patch an imported declaration by symbol, open the defining file itself and refresh its hash. Patching validates the target file before locating the declaration range.
 
-### Invocar una herramienta con un contrato tipado
+### Invoking a Tool with a Typed Contract
 
-Declara la herramienta y su identidad versionada en un módulo:
+Declare the tool and its versioned identity in a module:
 
 ```wysna
 struct AgentTool { id: str, version: int }
@@ -197,38 +159,24 @@ pub fn summarize(count: int) -> int {
 }
 ```
 
-Genera un adaptador y ejecútalo con un argumento JSON:
+Generate a checked adapter and execute it with JSON arguments:
 
 ```sh
 wysna schema src/tools.wysna --function summarize --emit-tool -o adapter.wysna --output-format=json-v1
 wysna run adapter.wysna --sandbox --allow=arguments,stdio --timeout-ms 5000 -- '{"count":2}'
 ```
 
-El adaptador valida los tipos, rechaza campos adicionales en los argumentos y
-en los structs decodificados, y limita la entrada JSON a 65 536 bytes, 32
-niveles y 4096 nodos. La salida incluye la identidad y la versión del contrato:
+The generated adapter validates input types, rejects extra fields in arguments or decoded structs, and caps JSON inputs at 65,536 bytes, depth 32, and 4,096 nodes, returning envelope identity and contract version:
 
 ```json
 {"schema_version":"wysna.agent-tool-result/1","id":"ops.summarize","version":1,"status":"ok","value":3}
 ```
 
-`status` puede ser `ok`, `error` para un valor de una unión de error, o
-`invalid_input` para un fallo de validación. `encoding_error` indica que
-el resultado no pudo serializarse como JSON. Los fallos de ejecución del
-proceso se manejan por separado. El exportador comprueba el adaptador
-con los permisos `arguments` y `stdio`, y exige una función pública, pura,
-síncrona y concreta. La inicialización del módulo también debe estar libre
-de efectos sobre el entorno. Los parámetros, resultados y errores deben poder
-representarse mediante los códecs estándar. Los structs y enums del
-contrato deben ser públicos. El archivo generado usa rutas absolutas al
-código fuente y se debe regenerar si cambia la ubicación del proyecto.
-`-o` exige un archivo nuevo.
+`status` is `ok`, `error` for a fallible error-union return, or `invalid_input` for validation failure (`encoding_error` signals JSON serialization failure; process failures are reported separately). Exporting validates the adapter with `arguments` and `stdio` permissions and requires a `pub`, pure, synchronous, concrete function with effect-free module initialization. Parameters, return values, and errors must be representable with standard codecs, and contract structs/enums must be `pub`. Generated adapters embed absolute paths to sources and must be regenerated if the project moves; `-o` requires a non-existent path.
 
-### Migrar la visibilidad
+### Migrating Visibility
 
-Usa `pub` y `priv` para indicar visibilidad explícita. Las declaraciones sin
-modificador mantienen sus valores predeterminados. Los archivos con las
-grafías anteriores reciben `W0006` y una corrección mecánica:
+Use `pub` and `priv` for explicit visibility (unmodified declarations retain their defaults). Files using older visibility keywords receive `W0006` along with a mechanical fix:
 
 ```sh
 wysna fix src/tools.wysna --output-format=json-v1
@@ -282,32 +230,20 @@ See [project workflows](PROJECTS.md), [native SDK](NATIVE_SDK.md),
 [effect contracts](EFFECTS.md), and [Seed distribution](SEED_DISTRIBUTION.md) for
 the complete interfaces and limitations.
 
-## Impacto de un símbolo en el proyecto
+## Symbol Impact Across a Project
 
-Consulta los destinos y pruebas declarados desde el manifiesto:
+Query declared targets and user tests affected by a symbol from the manifest:
 
 ```sh
 wysna graph --manifest examples/shared-browser-app/wysna.toml --symbol quote_validation_code --rel impact
 ```
 
-Agrega `--output-format=json-v1` para obtener el resultado `wysna.project-impact/1`.
-En MCP, usa `wysna_graph` con `manifest`, `symbol` y `relation: "impact"`.
+Add `--output-format=json-v1` to receive `wysna.project-impact/1`, or invoke MCP `wysna_graph` with `manifest`, `symbol`, and `relation: "impact"`.
 
-Cada entrada incluye `impact_status`. `affected` trae una cadena de relaciones hasta
-el símbolo, que puede incluir `references_function` si la función se pasa como valor.
-`uncertain` indica que hay una frontera sin resolver, como una llamada indirecta,
-JavaScript o código C externo. `no-static-path` indica que el grafo no encontró una
-ruta ni registró fronteras para esa entrada. El campo `affected` conserva su valor
-booleano para clientes existentes.
+Each entry reports `impact_status`. `affected` carries a dependency/call chain to the symbol (including `references_function` when passed as a value), `uncertain` flags an unresolved boundary such as indirect calls, JavaScript, or external C code, and `no-static-path` means the static graph found no path or recorded boundary. The boolean `affected` field stays present for existing clients.
 
-En una biblioteca web, el análisis parte de sus funciones públicas. Para distinguir
-símbolos homónimos, usa su ID cualificado.
+For browser libraries, analysis starts from public functions; use qualified IDs to distinguish colliding symbol names.
 
-## Planificar pruebas antes de ejecutar
+## Planning Tests Before Running
 
-Consulta `wysna skills project-tests --output-format=json-v1`. Lista primero con
-la selección definitiva y exige su `result.plan_hash` mediante
-`--expect-plan-hash`. Lee `result.cases[].failure_kind` y `diagnostics`; conserva
-los reportes y verifica los SHA-256 de los artefactos. Usa `--discover` de forma
-explícita y `--case` con el ID exacto. La [guía de proyectos](PROJECTS.md#pruebas-para-agentes-de-ia)
-define límites, cancelación, fixtures y alcance del hash.
+Consult `wysna skills project-tests --output-format=json-v1`. Always list the exact test selection first and pass its `result.plan_hash` via `--expect-plan-hash`. Read `result.cases[].failure_kind` and `diagnostics`, preserve reports, and verify artifact SHA-256 checksums. Pass `--discover` explicitly and `--case` with the exact case ID. See [Project Tests for AI Agents](PROJECTS.md#project-tests-for-ai-agents) for bounds, cancellation, fixtures, and hash scope.

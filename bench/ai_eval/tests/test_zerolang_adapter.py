@@ -100,7 +100,7 @@ def test_zerolang_error_classification_and_cross_language_render():
     }
     html = render_mod.render(synthetic, "data.json")
     assert "ZeroLang" in html
-    assert "no soportado" in html
+    assert "unsupported" in html
     assert "BLD004 no heap" in html
 
     help_proc = subprocess.run(
