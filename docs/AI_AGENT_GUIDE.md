@@ -272,7 +272,7 @@ To safeguard agent loops against runaway execution and unrepeatable I/O side-eff
   and Stage-3 native `lsp` without Python. It builds standalone WASI commands with
   `build --target=wasi`. Seed provides WASI project workflows, execution, and
   library-mode browser exports.
-- Effect reports and capability declarations help review programs; `wysna run --allow/--deny` enforces static pre-execution gates (`W5006`) and Seed `wysna build --sandbox` (with `--allow/--deny`) compiles `WYSNA_DENY_CAP_*` runtime checks (`W5006`), though neither replaces an OS kernel sandbox for arbitrary native C extensions.
+- Effect reports, `safety_facts` (`wysna.safety-facts/1`), and capability policies help audit programs before building or running: `wysna check --output-format=json-v1 <file>` emits top-level `safety_facts` (`memory_model: "arc+cow"`, `capabilities`, `untrusted_externs`, `arc_cycles`, `contracts`, and optional `policy`), `wysna check --allow/--deny` (and MCP `wysna_check` with `allow_capabilities`/`deny_capabilities`) plus Seed `wysna run --allow/--deny` enforce static capability gates (`W5006`), and Seed `wysna build --sandbox` compiles `WYSNA_DENY_CAP_*` runtime guards (`W5006`). None of these replace an OS kernel sandbox for arbitrary native C extensions. Run `./tools/demo_audit_ops.sh` (`make demo`) for an end-to-end walkthrough of `safety_facts`, fail-closed `W5006` denial, project tests, native build execution, and tool schema export on `examples/audit-ops`.
 - AI authoring and self-healing repair benchmarks live in `bench/ai_eval/`
   (`harness.py` and `token_audit.py`); outside this evaluation suite, Wysna
   has not been measured against other languages for general AI-authored

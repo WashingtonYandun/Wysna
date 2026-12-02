@@ -31,6 +31,7 @@ Start with [Product scope and maintenance policy](SCOPE.md) to distinguish the r
 - [MIR](MIR_DESIGN.md): verified intermediate representation and current lowering boundary.
 - [Engine support](ENGINE_PARITY_MATRIX.md): tested fixture coverage across Wysna Seed and Wysna Compiler.
 - [Benchmarks](BENCHMARKS.md): 8-language runtime/RSS/binary comparisons, optimization waves, `run-cache` timings, and AI evaluation results.
+- [Maintainer tools index](../tools/README.md): categorized guide to build, conformance, packaging, validation, and showcase scripts in `tools/`.
 
 ## Experimental and qualification
 
