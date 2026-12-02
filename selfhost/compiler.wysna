@@ -247,86 +247,6 @@ fn diag_tool_envelope_json(command: str, status: str, exit_code: int, diagnostic
     return join_strings(parts, "")
 }
 
-fn diag_str_gt(a: str, b: str) -> bool {
-    let la = len(a)
-    let lb = len(b)
-    let limit = if la < lb { la } else { lb }
-    for i in 0..limit {
-        let ca = ord(a[i])
-        let cb = ord(b[i])
-        if ca > cb { return true }
-        if ca < cb { return false }
-    }
-    return la > lb
-}
-
-fn diag_str_list_json(items: list[str]) -> str {
-    let mut uniq: list[str] = []
-    for item in items {
-        let mut seen = false
-        for u in uniq { if u == item { seen = true break } }
-        if not seen { uniq.append(item) }
-    }
-    let n = len(uniq)
-    for i in 1..n {
-        let key = uniq[i]
-        let mut j = i - 1
-        while j >= 0 and diag_str_gt(uniq[j], key) {
-            uniq[j + 1] = uniq[j]
-            j = j - 1
-        }
-        uniq[j + 1] = key
-    }
-    let mut parts: list[str] = ["["]
-    for i in 0..len(uniq) {
-        if i > 0 { parts.append(",") }
-        parts.append(diag_json_quote(uniq[i]))
-    }
-    parts.append("]")
-    return join_strings(parts, "")
-}
-
-fn diag_policy_summary_json(mode: str, caps_json: str, has_passed: bool, passed: bool, violations_json: str) -> str {
-    if mode == "" { return "null" }
-    let passed_json = if not has_passed { "null" } elif passed { "true" } else { "false" }
-    return "{\"mode\":" + diag_json_quote(mode) + ",\"capabilities\":" + caps_json + ",\"passed\":" + passed_json + ",\"violations\":" + violations_json + "}"
-}
-
-fn diag_safety_facts_json(checked: bool, caps_json: str, untrusted_json: str, arc_cycles: int, contracts: int, policy_json: str) -> str {
-    let checked_str = if checked { "true" } else { "false" }
-    return "{\"schema_version\":\"wysna.safety-facts/1\",\"memory_model\":\"arc+cow\",\"checked\":" + checked_str + ",\"capabilities\":" + caps_json + ",\"untrusted_externs\":" + untrusted_json + ",\"arc_cycles\":" + str(arc_cycles) + ",\"contracts\":" + str(contracts) + ",\"policy\":" + policy_json + "}"
-}
-
-fn diag_cli_policy_json() -> str {
-    let clean = diag_clean_cli_args()
-    let mut mode = ""
-    let mut raw = ""
-    let mut i = 1
-    while i < len(clean) {
-        let a = clean[i]
-        if a == "--allow" and i + 1 < len(clean) { mode = "allow" raw = clean[i + 1] i = i + 2 }
-        elif len(a) > 8 and slice(a, 0, 8) == "--allow=" { mode = "allow" raw = slice(a, 8, len(a)) i = i + 1 }
-        elif a == "--deny" and i + 1 < len(clean) { mode = "deny" raw = clean[i + 1] i = i + 2 }
-        elif len(a) > 7 and slice(a, 0, 7) == "--deny=" { mode = "deny" raw = slice(a, 7, len(a)) i = i + 1 }
-        else { i = i + 1 }
-    }
-    if mode == "" or raw == "" { return "null" }
-    let mut caps: list[str] = []
-    let mut cur = ""
-    let n = len(raw)
-    for idx in 0..(n + 1) {
-        let ch = if idx < n { raw[idx] } else { "," }
-        if ch == "," {
-            if cur == "" { return "null" }
-            caps.append(cur)
-            cur = ""
-        } else {
-            cur = cur + ch
-        }
-    }
-    return diag_policy_summary_json(mode, diag_str_list_json(caps), false, false, "[]")
-}
-
 fn diag_clean_cli_args() -> list[str] {
     let raw = args()
     let mut clean: list[str] = []
@@ -354,7 +274,6 @@ fn diag_out_path() -> str {
     }
     return ""
 }
-
 fn diag_write_output(payload: str) -> unit {
     let out = diag_out_path()
     if out != "" {
@@ -366,7 +285,6 @@ fn diag_write_output(payload: str) -> unit {
     }
     print(payload)
 }
-
 fn diag_read_snippet_source(file: str) -> str {
     let raw = args()
     let mut i = 1
@@ -557,12 +475,7 @@ fn diag_emit_all_and_exit(diags: list[CollectedDiag]) -> unit {
     let cmd = diag_cli_command()
     let first_code = diags[0].code
     let status = if first_code == "W5002" { "usage_error" } elif first_code == "W5003" or first_code == "W5004" { "toolchain_error" } else { "diagnostic_error" }
-    if cmd == "check" and status != "usage_error" {
-        let sf = diag_safety_facts_json(false, "[]", "[]", 0, 0, diag_cli_policy_json())
-        diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, "safety_facts", sf, "[]"))
-    } else {
-        diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, "", "", "[]"))
-    }
+    let sf = if cmd == "check" and status != "usage_error" { safety_unchecked_check_json() } else { "" } diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, if sf != "" { "safety_facts" } else { "" }, sf, "[]"))
     exit(1)
 }
 # Shared path canonicalization, character predicates, and error entrypoints used across compiler and tooling units.
@@ -13693,6 +13606,53 @@ struct SafetyModuleFacts {
     contracts: int,
 }
 
+fn safety_policy_summary_json(mode: str, caps_json: str, has_passed: bool, passed: bool, violations_json: str) -> str {
+    if mode == "" { return "null" }
+    let passed_json = if not has_passed { "null" } elif passed { "true" } else { "false" }
+    return "{\"mode\":" + diag_json_quote(mode) + ",\"capabilities\":" + caps_json + ",\"passed\":" + passed_json + ",\"violations\":" + violations_json + "}"
+}
+
+fn safety_facts_json(checked: bool, caps_json: str, untrusted_json: str, arc_cycles: int, contracts: int, policy_json: str) -> str {
+    let checked_str = if checked { "true" } else { "false" }
+    return "{\"schema_version\":\"wysna.safety-facts/1\",\"memory_model\":\"arc+cow\",\"checked\":" + checked_str + ",\"capabilities\":" + caps_json + ",\"untrusted_externs\":" + untrusted_json + ",\"arc_cycles\":" + str(arc_cycles) + ",\"contracts\":" + str(contracts) + ",\"policy\":" + policy_json + "}"
+}
+
+fn safety_unchecked_check_json() -> str {
+    let clean = diag_clean_cli_args()
+    let mut mode = ""
+    let mut raw = ""
+    let mut i = 1
+    while i < len(clean) {
+        let a = clean[i]
+        if a == "--allow" and i + 1 < len(clean) { mode = "allow" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 8 and slice(a, 0, 8) == "--allow=" { mode = "allow" raw = slice(a, 8, len(a)) i = i + 1 }
+        elif a == "--deny" and i + 1 < len(clean) { mode = "deny" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 7 and slice(a, 0, 7) == "--deny=" { mode = "deny" raw = slice(a, 7, len(a)) i = i + 1 }
+        else { i = i + 1 }
+    }
+    let mut policy_json = "null"
+    if mode != "" and raw != "" {
+        let mut caps: list[str] = []
+        let mut cur = ""
+        let n = len(raw)
+        let mut valid = true
+        for idx in 0..(n + 1) {
+            let ch = if idx < n { raw[idx] } else { "," }
+            if ch == "," {
+                if cur == "" { valid = false break }
+                caps.append(cur)
+                cur = ""
+            } else {
+                cur = cur + ch
+            }
+        }
+        if valid {
+            policy_json = safety_policy_summary_json(mode, tool_str_list_json(caps), false, false, "[]")
+        }
+    }
+    return safety_facts_json(false, "[]", "[]", 0, 0, policy_json)
+}
+
 fn sandbox_reachable_capabilities(module: MirModule) -> list[str] {
     let mut reachable: list[str] = []
     let mut queue: list[str] = []
@@ -15900,9 +15860,9 @@ fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool, policy_mode
     if policy_mode != "" {
         violations = sandbox_policy_violations(facts, policy_mode, policy_caps)
         policy_failed = len(facts.untrusted_externs) > 0 or len(violations) > 0
-        policy_json = diag_policy_summary_json(policy_mode, tool_str_list_json(policy_caps), true, not policy_failed, tool_str_list_json(violations))
+        policy_json = safety_policy_summary_json(policy_mode, tool_str_list_json(policy_caps), true, not policy_failed, tool_str_list_json(violations))
     }
-    let safety_json = diag_safety_facts_json(true, tool_str_list_json(facts.capabilities), tool_str_list_json(facts.untrusted_externs), arc_cycles, facts.contracts, policy_json)
+    let safety_json = safety_facts_json(true, tool_str_list_json(facts.capabilities), tool_str_list_json(facts.untrusted_externs), arc_cycles, facts.contracts, policy_json)
     if policy_failed {
         let msg = if len(facts.untrusted_externs) > 0 {
             "Capability policy cannot allow untrusted foreign declarations: " + join_strings(facts.untrusted_externs, ", ")

@@ -1991,9 +1991,9 @@ fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool, policy_mode
     if policy_mode != "" {
         violations = sandbox_policy_violations(facts, policy_mode, policy_caps)
         policy_failed = len(facts.untrusted_externs) > 0 or len(violations) > 0
-        policy_json = diag_policy_summary_json(policy_mode, tool_str_list_json(policy_caps), true, not policy_failed, tool_str_list_json(violations))
+        policy_json = safety_policy_summary_json(policy_mode, tool_str_list_json(policy_caps), true, not policy_failed, tool_str_list_json(violations))
     }
-    let safety_json = diag_safety_facts_json(true, tool_str_list_json(facts.capabilities), tool_str_list_json(facts.untrusted_externs), arc_cycles, facts.contracts, policy_json)
+    let safety_json = safety_facts_json(true, tool_str_list_json(facts.capabilities), tool_str_list_json(facts.untrusted_externs), arc_cycles, facts.contracts, policy_json)
     if policy_failed {
         let msg = if len(facts.untrusted_externs) > 0 {
             "Capability policy cannot allow untrusted foreign declarations: " + join_strings(facts.untrusted_externs, ", ")

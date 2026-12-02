@@ -413,6 +413,53 @@ struct SafetyModuleFacts {
     contracts: int,
 }
 
+fn safety_policy_summary_json(mode: str, caps_json: str, has_passed: bool, passed: bool, violations_json: str) -> str {
+    if mode == "" { return "null" }
+    let passed_json = if not has_passed { "null" } elif passed { "true" } else { "false" }
+    return "{\"mode\":" + diag_json_quote(mode) + ",\"capabilities\":" + caps_json + ",\"passed\":" + passed_json + ",\"violations\":" + violations_json + "}"
+}
+
+fn safety_facts_json(checked: bool, caps_json: str, untrusted_json: str, arc_cycles: int, contracts: int, policy_json: str) -> str {
+    let checked_str = if checked { "true" } else { "false" }
+    return "{\"schema_version\":\"wysna.safety-facts/1\",\"memory_model\":\"arc+cow\",\"checked\":" + checked_str + ",\"capabilities\":" + caps_json + ",\"untrusted_externs\":" + untrusted_json + ",\"arc_cycles\":" + str(arc_cycles) + ",\"contracts\":" + str(contracts) + ",\"policy\":" + policy_json + "}"
+}
+
+fn safety_unchecked_check_json() -> str {
+    let clean = diag_clean_cli_args()
+    let mut mode = ""
+    let mut raw = ""
+    let mut i = 1
+    while i < len(clean) {
+        let a = clean[i]
+        if a == "--allow" and i + 1 < len(clean) { mode = "allow" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 8 and slice(a, 0, 8) == "--allow=" { mode = "allow" raw = slice(a, 8, len(a)) i = i + 1 }
+        elif a == "--deny" and i + 1 < len(clean) { mode = "deny" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 7 and slice(a, 0, 7) == "--deny=" { mode = "deny" raw = slice(a, 7, len(a)) i = i + 1 }
+        else { i = i + 1 }
+    }
+    let mut policy_json = "null"
+    if mode != "" and raw != "" {
+        let mut caps: list[str] = []
+        let mut cur = ""
+        let n = len(raw)
+        let mut valid = true
+        for idx in 0..(n + 1) {
+            let ch = if idx < n { raw[idx] } else { "," }
+            if ch == "," {
+                if cur == "" { valid = false break }
+                caps.append(cur)
+                cur = ""
+            } else {
+                cur = cur + ch
+            }
+        }
+        if valid {
+            policy_json = safety_policy_summary_json(mode, tool_str_list_json(caps), false, false, "[]")
+        }
+    }
+    return safety_facts_json(false, "[]", "[]", 0, 0, policy_json)
+}
+
 fn sandbox_reachable_capabilities(module: MirModule) -> list[str] {
     let mut reachable: list[str] = []
     let mut queue: list[str] = []
