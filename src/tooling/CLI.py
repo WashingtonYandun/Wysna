@@ -105,6 +105,11 @@ def print_help(prog: Optional[str] = None) -> None:
     print(f"  {prog} skills [topic] [--output-format=json-v1]  # Embedded version-matched agent coding guides")
     print(f"  {prog} explain <file.wysna|--code Wxxxx> [--function NAME] [--output-format=json-v1] # Effects report or diagnostic explanation")
     print(f"  {prog} project <new|lock|check|build|run|test> [options] # Reproducible local projects")
+    print(f"  {prog} init [NAME] [--lib] [--output-format=json-v1] # Initialize an app or reusable library package")
+    print(f"  {prog} install [SPEC] [--registry URL] [--frozen]    # Install manifest dependencies or add a package")
+    print(f"  {prog} add <spec> [--as ALIAS] [--registry URL]     # Add a local dir, .tar, URL, or registry package")
+    print(f"  {prog} remove <ALIAS> [--prune]                     # Remove a package dependency")
+    print(f"  {prog} packages <pack|fetch|add|remove|restore|install|list|search> [options] # Package registry, cache & archives")
     print(f"  {prog} fix [--apply] [--include-maybe] [--output-format=json-v1] <file.wysna> # Apply machine-applicable diagnostic fixes")
     print(f"  {prog} schema [--all] [--function NAME] [--emit-codecs|--emit-tool] [-o OUTPUT] [--output-format=json-v1] <file.wysna> # Emit JSON Schema and LLM tool definitions")
     print(f"  {prog} mcp [--root <dir>]                       # MCP stdio server: check, fix, fmt, api, explain, schema, capabilities")
@@ -161,7 +166,7 @@ def main(argv=None) -> None:
         print(f"Try '{prog} --help' for usage.", file=sys.stderr)
         raise SystemExit(2)
 
-    if args and args[0] in ("project", "packages", "mcp", "lsp", "schema"):
+    if args and args[0] in ("project", "packages", "init", "install", "add", "remove", "mcp", "lsp", "schema"):
         from tooling.NativeDelegation import maybe_delegate_native, strip_engine_flag
         delegated = maybe_delegate_native(args)
         if delegated is not None:

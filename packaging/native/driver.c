@@ -18,6 +18,7 @@
 #endif
 #define SDK_ARGUMENT_LIMIT 240
 #define SDK_LINK_LIMIT 16
+#define SDK_DEP_LIMIT 64
 /* Selfbuild and large programs can exceed the old two-minute engine cap on slow runners. */
 #define SDK_COMPILE_TIMEOUT_MS 600000
 
@@ -44,7 +45,7 @@ typedef struct {
     int profile_set, timeout_set, project_json_v1, test_diagnostics, sandbox, json_v1, target_set, wasi, web;
     int show_help, repl_requested;
     const char *includes[SDK_LINK_LIMIT], *links[SDK_LINK_LIMIT], *libraries[SDK_LINK_LIMIT], *library_dirs[SDK_LINK_LIMIT];
-    const char *dep_aliases[SDK_LINK_LIMIT], *dep_roots[SDK_LINK_LIMIT];
+    const char *dep_aliases[SDK_DEP_LIMIT], *dep_roots[SDK_DEP_LIMIT];
     int64_t timeout, test_deadline;
 } SdkOptions;
 typedef struct {
@@ -89,7 +90,11 @@ static void sdk_help(void) {
          "       wysna capabilities [--output-format=json-v1]\n"
          "       wysna api [MODULE] [--manifest PATH] [--output-format=json-v1]\n"
          "       wysna project <new|lock|check|build|run|test> [--manifest PATH] [--target NAME] [--profile dev|release|size] [-o OUTPUT] [--filter NAME] [-- ARGUMENTS]\n"
-         "       wysna packages <subcommand> [options]\n"
+         "       wysna init [NAME] [--lib] [--output-format=json-v1]\n"
+         "       wysna install [SPEC] [--registry URL] [--cache DIR] [--frozen] [--offline] [--output-format=json-v1]\n"
+         "       wysna add <dir|archive.tar|url|name[@version]> [--as ALIAS] [--registry URL] [--sha256 HEX] [--output-format=json-v1]\n"
+         "       wysna remove <ALIAS> [--prune] [--output-format=json-v1]\n"
+         "       wysna packages <pack|fetch|add|remove|restore|install|list|search> [options]\n"
          "       wysna patch --manifest FILE --edits FILE [--test] [--apply --expect-plan-hash HASH]\n"
          "       wysna mcp [--root DIR] [--allow-exec]\n"
          "       wysna lsp\n"
@@ -134,6 +139,8 @@ static int sdk_is_agent_passthrough(const char* cmd) {
            strcmp(cmd, "schema") == 0 || strcmp(cmd, "fix") == 0 ||
            strcmp(cmd, "skills") == 0 || strcmp(cmd, "capabilities") == 0 ||
            strcmp(cmd, "api") == 0 || strcmp(cmd, "packages") == 0 ||
+           strcmp(cmd, "init") == 0 || strcmp(cmd, "install") == 0 ||
+           strcmp(cmd, "add") == 0 || strcmp(cmd, "remove") == 0 ||
            strcmp(cmd, "mcp") == 0 || strcmp(cmd, "lsp") == 0;
 }
 static int sdk_parse_timeout_ms(const char* argument, int64_t* out) {
@@ -168,7 +175,9 @@ static int sdk_parse(SdkOptions* options, int argc, char** argv) {
     if (argc >= 2 && argc <= SDK_ARGUMENT_LIMIT &&
         (strcmp(argv[1], "lsp") == 0 || strcmp(argv[1], "mcp") == 0 ||
          strcmp(argv[1], "skills") == 0 || strcmp(argv[1], "capabilities") == 0 ||
-         strcmp(argv[1], "api") == 0 || strcmp(argv[1], "packages") == 0)) {
+         strcmp(argv[1], "api") == 0 || strcmp(argv[1], "packages") == 0 ||
+         strcmp(argv[1], "init") == 0 || strcmp(argv[1], "install") == 0 ||
+         strcmp(argv[1], "add") == 0 || strcmp(argv[1], "remove") == 0)) {
         options->command = argv[1];
         options->profile = "dev";
         options->timeout = (strcmp(argv[1], "lsp") == 0 || strcmp(argv[1], "mcp") == 0) ? 0 : 600000;
@@ -1054,7 +1063,7 @@ static int sdk_execute_project(SdkInvocation* invocation, const SdkOptions* opti
         else if (strncmp(line, "SRC_ROOT=", 9) == 0) run_opts.project_src_root = line + 9;
         else if (strncmp(line, "ENTRY=", 6) == 0) target_entry = line + 6;
         else if (strncmp(line, "OUTPUT=", 7) == 0) target_output = line + 7;
-        else if (strncmp(line, "DEP=", 4) == 0 && run_opts.dep_count < SDK_LINK_LIMIT) {
+        else if (strncmp(line, "DEP=", 4) == 0 && run_opts.dep_count < SDK_DEP_LIMIT) {
             char* tab = strchr(line + 4, '\t');
             if (tab) {
                 *tab = 0;
@@ -1460,7 +1469,12 @@ static int sdk_execute(SdkInvocation* invocation, const SdkOptions* options, int
     if (sdk_is_agent_passthrough(options->command) ||
         (strcmp(options->command, "check") == 0 && sdk_has_json_v1(argc, argv)) ||
         strcmp(options->command, "fmt") == 0) {
-        const char* target_exe = strcmp(options->command, "packages") == 0 ? invocation->project_engine : invocation->engine;
+        int is_proj_cmd = strcmp(options->command, "packages") == 0 ||
+                          strcmp(options->command, "init") == 0 ||
+                          strcmp(options->command, "install") == 0 ||
+                          strcmp(options->command, "add") == 0 ||
+                          strcmp(options->command, "remove") == 0;
+        const char* target_exe = is_proj_cmd ? invocation->project_engine : invocation->engine;
         if (strcmp(target_exe, invocation->engine) != 0 || strcmp(options->command, "patch") == 0) {
             (void)sdk_environment("WYSNA_SELFHOST_COMPILER", invocation->engine);
         }

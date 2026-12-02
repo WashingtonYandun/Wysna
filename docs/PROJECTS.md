@@ -95,8 +95,52 @@ Un manifiesto puede declarar reglas opcionales sobre roles de clases. `project
 check` y los parches de proyecto las comprueban antes de devolver éxito.
 [Contratos de arquitectura](ARCHITECTURE_CONTRACTS.md).
 
-El SDK nativo incluye un gestor de paquetes local. `packages pack` produce un
-archivo USTAR reproducible. `packages fetch` comprueba el SHA-256 y prepara
+### Flujo moderno estilo npm (`init`, `add`, `install`, `remove`, `packages list|search`)
+
+El SDK nativo ofrece comandos de alto nivel compatibles con flujos estilo npm y
+sin hooks arbitrarios de ejecución:
+
+```sh
+# 1. Crear una aplicación o librería reutilizable
+wysna init my-app
+wysna init math-kit --lib
+
+# 2. Agregar dependencias desde directorio local, .tar, URL HTTPS/file:// o registro JSON
+wysna add ../math-kit
+wysna add ./math-kit-1.0.0.tar
+wysna add https://packages.example.com/math-kit-1.0.0.tar
+wysna add math-kit@1.0.0 --registry https://packages.example.com/index.json
+
+# 3. Restaurar dependencias declaradas (o verificar lock/caché en CI con --frozen --offline)
+wysna install
+wysna install --frozen --offline
+
+# 4. Consultar dependencias instaladas, buscar en un registro o eliminar
+wysna packages list --output-format=json-v1
+wysna packages search math --registry https://packages.example.com/index.json
+wysna remove math-kit --prune
+```
+
+En `[dependencies.<alias>]` de `wysna.toml`, además de `path`, son válidos los
+campos opcionales de procedencia `version`, `url`, `sha256` y `registry`:
+
+```toml
+[dependencies.math-kit]
+path = "vendor/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+version = "1.0.0"
+url = "https://packages.example.com/math-kit-1.0.0.tar"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+registry = "https://packages.example.com/index.json"
+```
+
+Los registros usan índices JSON estáticos con `"schema_version": "wysna.registry-index/1"`
+(servidos por HTTPS/HTTP, `file://` o directorio local, configurables vía `--registry`
+o `WYSNA_REGISTRY`). Las dependencias transitivas `pkg/<alias>/<module>` se resuelven
+automáticamente al compilar, comprobar o probar el proyecto.
+
+### Flujo offline de bajo nivel (`pack`, `fetch`, `restore`)
+
+`packages pack` produce un archivo USTAR reproducible. `packages fetch` comprueba el SHA-256 y prepara
 el contenido en `vendor/<sha256>` y en la caché. `packages add` registra el
 alias en `[dependencies.<alias>]`. Después de generar `wysna.lock`, la caché
 permite restaurar las dependencias fijadas sin red.
@@ -112,8 +156,8 @@ wysna project check --manifest wysna.toml --frozen
 
 Usa el valor `result.archive_sha256` del empaquetado en los dos comandos.
 `wysna packages remove <alias>` elimina la declaración del manifiesto y
-conserva el contenido descargado. El flujo usa rutas y archivos fijados por hash.
-La resolución por rangos y un registro de paquetes quedan fuera de esta versión.
+conserva el contenido descargado salvo que se pase `--prune`. El flujo
+soporta rutas locales, archivos USTAR verificados por SHA-256, URLs y registros JSON estáticos.
 
 ## Browser library
 

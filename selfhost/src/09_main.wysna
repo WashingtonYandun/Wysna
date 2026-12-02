@@ -64,6 +64,22 @@ fn run_compiler() -> unit ! IoError {
         tool_handle_packages(clean, json_v1)
         return
     }
+    if cmd == "init" {
+        proj_cmd_init(clean, json_v1)
+        return
+    }
+    if cmd == "install" {
+        pkg_cmd_install(pkg_rewrite_top_args("install", clean), json_v1)
+        return
+    }
+    if cmd == "add" {
+        pkg_cmd_add_smart(pkg_rewrite_top_args("add", clean), true, json_v1)
+        return
+    }
+    if cmd == "remove" {
+        pkg_cmd_remove_smart(pkg_rewrite_top_args("remove", clean), true, json_v1)
+        return
+    }
     if cmd == "schema" {
         tool_handle_schema(clean, json_v1)
         return
