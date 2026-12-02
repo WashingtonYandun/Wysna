@@ -9,11 +9,15 @@ on:
       tag:
         description: "Existing vX.Y.Z tag on main to publish"
         required: true
+      recovery_ci_run_id:
+        description: "Successful release-profile CI run dispatched on the exact tag when main push CI is unavailable"
+        required: false
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: publish-wysna-${{ github.ref_name }}
+  group: publish-wysna-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -36,11 +40,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Require tagged commit on main with successful main CI and version parity
+      - name: Require tagged commit on main with accepted CI and version parity
         id: source-ci
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.tag || '' }}
+          RECOVERY_CI_RUN_ID: ${{ inputs.recovery_ci_run_id }}
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
@@ -49,7 +54,11 @@ jobs:
             exit 1
           fi
           version="${BASH_REMATCH[1]}"
-          head_sha="$(git rev-parse "${tag}^{commit}")"
+          head_sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
+          if [ "$(git rev-parse HEAD)" != "$head_sha" ]; then
+            echo "Checked out source does not match tag $tag" >&2
+            exit 1
+          fi
           declared_version="$(PYTHONPATH=src python3 -c 'from common.Version import WYSNA_VERSION; print(WYSNA_VERSION)')"
           if [ "$declared_version" != "$version" ]; then
             echo "Tag version $version does not match WYSNA_VERSION ($declared_version)" >&2
@@ -62,8 +71,26 @@ jobs:
           fi
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$head_sha" origin/main
-          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${head_sha}&per_page=100" \
-            --jq '[.workflow_runs[] | select(.event == "push" and .head_branch == "main" and .status == "completed" and .conclusion == "success")][0].id // empty')
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${head_sha}&per_page=100")
+          run_id=$(jq -r --arg sha "$head_sha" '
+            [.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .head_branch == "main"
+              and .status == "completed" and .conclusion == "success")][0].id // empty
+          ' <<< "$runs")
+          if [ -z "$run_id" ] && [ -n "$RECOVERY_CI_RUN_ID" ]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main || ! "$RECOVERY_CI_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Recovery requires an explicit numeric CI run ID and dispatch of this publisher on main" >&2
+              exit 1
+            fi
+            run_id=$(jq -r --arg id "$RECOVERY_CI_RUN_ID" --arg sha "$head_sha" --arg tag "$tag" '
+              [.workflow_runs[] | select((.id | tostring) == $id and .head_sha == $sha and .event == "workflow_dispatch"
+                and .head_branch == $tag and .status == "completed" and .conclusion == "success")][0].id // empty
+            ' <<< "$runs")
+            if [ -z "$run_id" ]; then
+              echo "Recovery CI run $RECOVERY_CI_RUN_ID is not a successful dispatch on $tag at $head_sha" >&2
+              exit 1
+            fi
+            echo "verify_recovery_profile=true" >> "$GITHUB_OUTPUT"
+          fi
           if [ -z "$run_id" ]; then
             echo "No successful main CI run exists for tagged source $head_sha" >&2
             exit 1
@@ -73,7 +100,34 @@ jobs:
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "release_notes=$release_notes" >> "$GITHUB_OUTPUT"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "Source commit $head_sha passed main CI run $run_id for $tag"
+          echo "Using CI run $run_id for source $head_sha ($tag)"
+
+      - name: Download conformance evidence from recovery CI
+        if: steps.source-ci.outputs.verify_recovery_profile == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: artifacts/recovery-coverage
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.source-ci.outputs.run_id }}
+
+      - name: Require complete release conformance for recovery
+        if: steps.source-ci.outputs.verify_recovery_profile == 'true'
+        env:
+          SOURCE_COMMIT: ${{ steps.source-ci.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          for target in ubuntu-latest-clang ubuntu-latest-gcc macos-latest-clang; do
+            report="artifacts/recovery-coverage/coverage-${target}/summary.json"
+            if ! jq -e --arg sha "$SOURCE_COMMIT" '
+              .profile == "release" and .provenance.sha == $sha and .source_unchanged == true
+                and (.total_cases | type == "number") and .total_cases > 0 and .passed_cases == .total_cases
+            ' "$report" >/dev/null; then
+              echo "Missing or invalid release conformance evidence for $target" >&2
+              exit 1
+            fi
+          done
 
       - name: Download the accepted Windows installer artifacts
         uses: actions/download-artifact@v4
