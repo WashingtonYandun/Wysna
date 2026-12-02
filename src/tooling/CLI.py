@@ -514,10 +514,18 @@ def main(argv=None) -> None:
                 build_bin_path = args[i]
             else:
                 build_bin_path = args[i]
-        elif arg.startswith("--deny=") or arg.startswith("--allow="):
+        elif (arg in ("--deny", "--allow")
+              or arg.startswith("--deny=") or arg.startswith("--allow=")):
             if capability_policy is not None:
                 usage_error("--allow and --deny may be specified only once")
-            mode, value = arg[2:].split("=", 1)
+            if "=" in arg:
+                mode, value = arg[2:].split("=", 1)
+            else:
+                mode = arg[2:]
+                i += 1
+                if i >= len(args):
+                    usage_error(f"--{mode} requires a comma-separated capability list")
+                value = args[i]
             from tooling.CapabilityPolicy import parse_capabilities
             try:
                 capability_policy = (mode, parse_capabilities(value))
@@ -636,12 +644,18 @@ def main(argv=None) -> None:
     elif capability_policy is not None:
         if link_libraries:
             usage_error("--link-lib cannot be combined with a capability policy")
-        if (subcmd not in (None, "run") or backend_explicit or engine_explicit
-                or backend != "c99" or engine != "seed"
-                or check_only or fmt_only or show_tokens or show_ast or show_mir
-                or emit_c_path is not None or build_bin_path is not None
-                or emit_llvm_path is not None):
-            usage_error("--allow and --deny are supported only by interpreted run")
+        is_check_policy = (subcmd == "check" and check_only and not fmt_only
+                           and not show_tokens and not show_ast and not show_mir
+                           and emit_c_path is None and build_bin_path is None
+                           and emit_llvm_path is None and not backend_explicit)
+        is_interp_run_policy = (subcmd in (None, "run") and not backend_explicit
+                                and not engine_explicit and backend == "c99"
+                                and engine == "seed" and not check_only and not fmt_only
+                                and not show_tokens and not show_ast and not show_mir
+                                and emit_c_path is None and build_bin_path is None
+                                and emit_llvm_path is None)
+        if not is_check_policy and not is_interp_run_policy:
+            usage_error("--allow and --deny are supported only by interpreted run and check")
 
     if subcmd == "emit-llvm" and backend != "llvm-experimental":
         usage_error("emit-llvm requires --backend=llvm-experimental")

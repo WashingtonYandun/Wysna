@@ -2,3 +2,4 @@
 
 fn fix_mismatch_data_json(msg: str) -> str { return "{}" }
 fn fix_diagnostic_edits_json(code: str, msg: str, file: str, src: str, line: int, col: int) -> str { return "[]" }
+fn safety_unchecked_check_json() -> str { return "" }

@@ -96,7 +96,7 @@ To enforce architectural boundaries, assign roles to classes via typed attribute
 
 `wysna.toml` declares targets, dependencies, and test suites. The native SDK packs local archives, pins them by SHA-256, and restores them offline from a cache. Use `wysna.lock` with `--frozen` to verify deterministic resolution. See [Projects](docs/PROJECTS.md).
 
-- [Operations audit](examples/audit-ops/README.md) validates JSON telemetry batches and builds operational reports, with an optional SQLite target.
+- [Operations audit](examples/audit-ops/README.md) validates JSON telemetry batches, enforces static capability policies (`wysna check --deny=filesystem.read --output-format=json-v1`), and builds operational reports (`make demo` / `./tools/demo_audit_ops.sh`).
 - [Automation sync](examples/automation-sync/README.md) fetches a bounded batch and imports records into SQLite inside a transaction.
 - [Shared quote app](examples/shared-browser-app/README.md) shares a validation rule across CLI, server, and browser targets.
 - [Architecture contracts](examples/architecture/wysna.toml) checks direct dependency constraints across controller, service, and repository layers.

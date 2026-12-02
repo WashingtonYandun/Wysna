@@ -246,13 +246,16 @@ class NativeToolchain:
                     source = '#define WYSNA_HAS_HTTP 1\n' + source
         return CompilerEmissionResult(source, codegen_ms)
 
-    def check_compiler(self, compiler_path, file, json_output=False):
+    def check_compiler(self, compiler_path, file, json_output=False, capability_policy=None):
         """Use the independent selfhost compiler binary to check a source file without emitting code."""
         input_path = os.path.abspath(os.fspath(file))
         input_directory = os.path.dirname(input_path) or os.getcwd()
         flags = ["--check-json" if json_output is True else "--check"]
         if json_output == "json-v1":
             flags.append("--output-format=json-v1")
+        if capability_policy is not None:
+            mode, caps = capability_policy
+            flags.extend([f"--{mode}", ",".join(sorted(caps))])
         started = time.perf_counter()
         result = subprocess.run(
             [os.fspath(compiler_path), "--stdlib-root", str(Path(self.repo_root) / "stdlib"),

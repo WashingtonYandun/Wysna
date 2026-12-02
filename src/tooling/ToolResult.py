@@ -627,9 +627,10 @@ def artifact_file(kind, media_type, path):
 
 def tool_result(command, status, exit_code, *, diagnostics=None, artifacts=None,
                 invocation_id=None, target=None,
-                process_exit_code=_DEFAULT_PROCESS_EXIT_CODE, execution=None):
+                process_exit_code=_DEFAULT_PROCESS_EXIT_CODE, execution=None,
+                safety_facts=None):
     """Build the stable v1 envelope for stdout results and run sidecars."""
-    return {
+    payload = {
         "schema_version": SCHEMA_VERSION,
         "command": command,
         "status": status,
@@ -646,6 +647,9 @@ def tool_result(command, status, exit_code, *, diagnostics=None, artifacts=None,
         "artifacts": artifacts or [],
         "telemetry": None,
     }
+    if safety_facts is not None:
+        payload["safety_facts"] = safety_facts
+    return payload
 
 
 def write_tool_result(result, stream):

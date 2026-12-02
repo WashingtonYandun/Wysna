@@ -244,7 +244,6 @@ fn diag_out_path() -> str {
     }
     return ""
 }
-
 fn diag_write_output(payload: str) -> unit {
     let out = diag_out_path()
     if out != "" {
@@ -256,7 +255,6 @@ fn diag_write_output(payload: str) -> unit {
     }
     print(payload)
 }
-
 fn diag_read_snippet_source(file: str) -> str {
     let raw = args()
     let mut i = 1
@@ -447,6 +445,6 @@ fn diag_emit_all_and_exit(diags: list[CollectedDiag]) -> unit {
     let cmd = diag_cli_command()
     let first_code = diags[0].code
     let status = if first_code == "W5002" { "usage_error" } elif first_code == "W5003" or first_code == "W5004" { "toolchain_error" } else { "diagnostic_error" }
-    diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, "", "", "[]"))
+    let sf = if cmd == "check" and status != "usage_error" { safety_unchecked_check_json() } else { "" } diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, if sf != "" { "safety_facts" } else { "" }, sf, "[]"))
     exit(1)
 }

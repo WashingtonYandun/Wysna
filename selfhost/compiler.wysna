@@ -274,7 +274,6 @@ fn diag_out_path() -> str {
     }
     return ""
 }
-
 fn diag_write_output(payload: str) -> unit {
     let out = diag_out_path()
     if out != "" {
@@ -286,7 +285,6 @@ fn diag_write_output(payload: str) -> unit {
     }
     print(payload)
 }
-
 fn diag_read_snippet_source(file: str) -> str {
     let raw = args()
     let mut i = 1
@@ -477,7 +475,7 @@ fn diag_emit_all_and_exit(diags: list[CollectedDiag]) -> unit {
     let cmd = diag_cli_command()
     let first_code = diags[0].code
     let status = if first_code == "W5002" { "usage_error" } elif first_code == "W5003" or first_code == "W5004" { "toolchain_error" } else { "diagnostic_error" }
-    diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, "", "", "[]"))
+    let sf = if cmd == "check" and status != "usage_error" { safety_unchecked_check_json() } else { "" } diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, if sf != "" { "safety_facts" } else { "" }, sf, "[]"))
     exit(1)
 }
 # Shared path canonicalization, character predicates, and error entrypoints used across compiler and tooling units.
@@ -13602,16 +13600,60 @@ fn sandbox_caps_for_symbol(name: str) -> list[str] {
     return []
 }
 
-fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list: list[str]) -> str {
-    let mut untrusted: list[str] = []
-    for ext in module.externs {
-        if not sandbox_is_trusted_host_extern(ext.native) {
-            untrusted.append(ext.native)
+struct SafetyModuleFacts {
+    capabilities: list[str],
+    untrusted_externs: list[str],
+    contracts: int,
+}
+
+fn safety_policy_summary_json(mode: str, caps_json: str, has_passed: bool, passed: bool, violations_json: str) -> str {
+    if mode == "" { return "null" }
+    let passed_json = if not has_passed { "null" } elif passed { "true" } else { "false" }
+    return "{\"mode\":" + diag_json_quote(mode) + ",\"capabilities\":" + caps_json + ",\"passed\":" + passed_json + ",\"violations\":" + violations_json + "}"
+}
+
+fn safety_facts_json(checked: bool, caps_json: str, untrusted_json: str, arc_cycles: int, contracts: int, policy_json: str) -> str {
+    let checked_str = if checked { "true" } else { "false" }
+    return "{\"schema_version\":\"wysna.safety-facts/1\",\"memory_model\":\"arc+cow\",\"checked\":" + checked_str + ",\"capabilities\":" + caps_json + ",\"untrusted_externs\":" + untrusted_json + ",\"arc_cycles\":" + str(arc_cycles) + ",\"contracts\":" + str(contracts) + ",\"policy\":" + policy_json + "}"
+}
+
+fn safety_unchecked_check_json() -> str {
+    let clean = diag_clean_cli_args()
+    let mut mode = ""
+    let mut raw = ""
+    let mut i = 1
+    while i < len(clean) {
+        let a = clean[i]
+        if a == "--allow" and i + 1 < len(clean) { mode = "allow" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 8 and slice(a, 0, 8) == "--allow=" { mode = "allow" raw = slice(a, 8, len(a)) i = i + 1 }
+        elif a == "--deny" and i + 1 < len(clean) { mode = "deny" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 7 and slice(a, 0, 7) == "--deny=" { mode = "deny" raw = slice(a, 7, len(a)) i = i + 1 }
+        else { i = i + 1 }
+    }
+    let mut policy_json = "null"
+    if mode != "" and raw != "" {
+        let mut caps: list[str] = []
+        let mut cur = ""
+        let n = len(raw)
+        let mut valid = true
+        for idx in 0..(n + 1) {
+            let ch = if idx < n { raw[idx] } else { "," }
+            if ch == "," {
+                if cur == "" { valid = false break }
+                caps.append(cur)
+                cur = ""
+            } else {
+                cur = cur + ch
+            }
+        }
+        if valid {
+            policy_json = safety_policy_summary_json(mode, tool_str_list_json(caps), false, false, "[]")
         }
     }
-    if len(untrusted) > 0 {
-        report_error(file, "W5006", 1, 1, "Capability policy cannot allow untrusted foreign declarations: " + join_strings(tool_sort_strings(untrusted), ", "))
-    }
+    return safety_facts_json(false, "[]", "[]", 0, 0, policy_json)
+}
+
+fn sandbox_reachable_capabilities(module: MirModule) -> list[str] {
     let mut reachable: list[str] = []
     let mut queue: list[str] = []
     let mut has_entry = false
@@ -13661,8 +13703,15 @@ fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list:
             for op in blk.operations {
                 if op.opcode == "runtime" or op.opcode == "foreign" or op.opcode == "call" {
                     let mut sym_name = op.name
+                    let mut is_extern = false
                     for ext in module.externs {
-                        if ext.name == op.name { sym_name = ext.native }
+                        if ext.name == op.name {
+                            sym_name = ext.native
+                            is_extern = true
+                        }
+                    }
+                    if is_extern and not sandbox_is_trusted_host_extern(sym_name) {
+                        if not tool_str_contains(observed, "native-ffi") { observed.append("native-ffi") }
                     }
                     let sym_caps = sandbox_caps_for_symbol(sym_name)
                     for cap in sym_caps {
@@ -13672,6 +13721,62 @@ fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list:
             }
         }
     }
+    return tool_sort_strings(observed)
+}
+
+fn sandbox_analyze_module(checked: CheckedProgram, module: MirModule) -> SafetyModuleFacts {
+    let mut untrusted: list[str] = []
+    for sig in checked.signatures {
+        if sig.foreign and not sandbox_is_trusted_host_extern(sig.native) {
+            if not tool_str_contains(untrusted, sig.declaration_name) {
+                untrusted.append(sig.declaration_name)
+            }
+        }
+    }
+    let mut contract_keys: list[str] = []
+    for func in module.functions {
+        for blk in func.blocks {
+            for op in blk.operations {
+                if op.opcode == "runtime" and op.name == "wysna_builtin_contract_assert_at" {
+                    let key = module_normalize(op.source.file) + ":" + str(op.source.line) + ":" + str(op.source.col)
+                    if not tool_str_contains(contract_keys, key) {
+                        contract_keys.append(key)
+                    }
+                }
+            }
+        }
+    }
+    return SafetyModuleFacts {
+        capabilities: sandbox_reachable_capabilities(module),
+        untrusted_externs: tool_sort_strings(untrusted),
+        contracts: len(contract_keys),
+    }
+}
+
+fn sandbox_policy_violations(facts: SafetyModuleFacts, mode: str, cap_list: list[str]) -> list[str] {
+    if len(facts.untrusted_externs) > 0 { return ["native-ffi"] }
+    let mut rejected: list[str] = []
+    for cap in facts.capabilities {
+        if mode == "deny" {
+            if tool_str_contains(cap_list, cap) { rejected.append(cap) }
+        } else {
+            if not tool_str_contains(cap_list, cap) { rejected.append(cap) }
+        }
+    }
+    return tool_sort_strings(rejected)
+}
+
+fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list: list[str]) -> str {
+    let mut untrusted: list[str] = []
+    for ext in module.externs {
+        if not sandbox_is_trusted_host_extern(ext.native) {
+            untrusted.append(ext.native)
+        }
+    }
+    if len(untrusted) > 0 {
+        report_error(file, "W5006", 1, 1, "Capability policy cannot allow untrusted foreign declarations: " + join_strings(tool_sort_strings(untrusted), ", "))
+    }
+    let observed = sandbox_reachable_capabilities(module)
     let mut rejected: list[str] = []
     for cap in observed {
         if mode == "deny" {
@@ -15733,7 +15838,7 @@ fn tool_handle_explain(args: list[str], json_mode: bool) -> unit {
     exit(0)
 }
 
-fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool) -> unit {
+fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool, policy_mode: str, policy_caps: list[str]) -> unit {
     let loaded = module_read_text_or_overlay(file)
     if loaded[0] != "1" {
         report_error(file, "W5003", 1, 1, "cannot read input file: " + file)
@@ -15744,9 +15849,38 @@ fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool) -> unit {
     mir_verify(module)
     let warnings = lint_collect_warnings(checked, src, file)
     let warnings_json = lint_warnings_json(warnings, src)
+    let mut arc_cycles = 0
+    for w in warnings {
+        if w.code == "W6002" { arc_cycles = arc_cycles + 1 }
+    }
+    let facts = sandbox_analyze_module(checked, module)
+    let mut violations: list[str] = []
+    let mut policy_json = "null"
+    let mut policy_failed = false
+    if policy_mode != "" {
+        violations = sandbox_policy_violations(facts, policy_mode, policy_caps)
+        policy_failed = len(facts.untrusted_externs) > 0 or len(violations) > 0
+        policy_json = safety_policy_summary_json(policy_mode, tool_str_list_json(policy_caps), true, not policy_failed, tool_str_list_json(violations))
+    }
+    let safety_json = safety_facts_json(true, tool_str_list_json(facts.capabilities), tool_str_list_json(facts.untrusted_externs), arc_cycles, facts.contracts, policy_json)
+    if policy_failed {
+        let msg = if len(facts.untrusted_externs) > 0 {
+            "Capability policy cannot allow untrusted foreign declarations: " + join_strings(facts.untrusted_externs, ", ")
+        } elif policy_mode == "deny" {
+            "Capability policy denied modeled capabilities: " + join_strings(violations, ", ")
+        } else {
+            "Capability policy does not allow modeled capabilities: " + join_strings(violations, ", ")
+        }
+        if json_v1 {
+            let d_rec = diag_record_json("W5006", "capability-policy", "error", msg, file, 1, 1, src)
+            diag_write_output(diag_tool_envelope_json("check", "diagnostic_error", 1, "[" + d_rec + "]", "safety_facts", safety_json, "[]"))
+            exit(1)
+        }
+        report_error(file, "W5006", 1, 1, msg)
+    }
     let fn_count = str(len(module.functions))
     if json_v1 {
-        diag_write_output(diag_tool_envelope_json("check", "ok", 0, warnings_json, "", "", "[]"))
+        diag_write_output(diag_tool_envelope_json("check", "ok", 0, warnings_json, "safety_facts", safety_json, "[]"))
     } elif legacy_json {
         diag_write_output(("{\"schema_version\":\"wysna.cli.result/1\",\"compiler_version\":\"" + tool_compiler_version() + "\",\"command\":\"check\",\"ok\":true,\"exit_code\":0,\"diagnostics\":") + warnings_json + ",\"data\":{\"file\":" + diag_json_quote(file) + ",\"functions\":" + fn_count + "}}")
     } else {
@@ -25781,6 +25915,54 @@ fn mcp_exec_simple_source_tool(state: McpServerState, cmd: str, arguments: LspJs
     return ["0", sub[1]]
 }
 
+fn mcp_validate_cap_list(caps: list[str]) -> str {
+    let valid = [
+        "arguments", "clock", "environment", "filesystem.read", "filesystem.write",
+        "native-ffi", "network", "process-control", "processes", "stdio"
+    ]
+    let mut seen: list[str] = []
+    for item in caps {
+        if item == "" { return "capability lists must be comma-separated names" }
+        let mut is_valid = false
+        for v in valid { if v == item { is_valid = true break } }
+        if not is_valid { return "unknown capability: " + item }
+        for s in seen { if s == item { return "capability lists must not repeat names" } }
+        seen.append(item)
+    }
+    return ""
+}
+
+fn mcp_tool_check(state: McpServerState, arguments: LspJson) -> list[str] {
+    let has_allow = lsp_json_has(arguments, "allow_capabilities") and lsp_json_get(arguments, "allow_capabilities").kind != "null"
+    let has_deny = lsp_json_has(arguments, "deny_capabilities") and lsp_json_get(arguments, "deny_capabilities").kind != "null"
+    if has_allow and has_deny {
+        return mcp_tool_err("allow_capabilities and deny_capabilities cannot be combined")
+    }
+    let mut extra_flags: list[str] = []
+    if has_allow or has_deny {
+        let key = if has_allow { "allow_capabilities" } else { "deny_capabilities" }
+        let flag = if has_allow { "--allow" } else { "--deny" }
+        let arr = lsp_json_get(arguments, key)
+        if arr.kind != "array" or len(arr.items) == 0 {
+            return mcp_tool_err("'" + key + "' must be a non-empty array of capability names")
+        }
+        let mut caps: list[str] = []
+        for item in arr.items {
+            if item.kind != "str" {
+                return mcp_tool_err("'" + key + "' entries must be strings")
+            }
+            caps.append(item.str_val)
+        }
+        let cap_err = mcp_validate_cap_list(caps)
+        if cap_err != "" {
+            return mcp_tool_err(cap_err)
+        }
+        extra_flags.append(flag)
+        extra_flags.append(join_strings(caps, ","))
+    }
+    return mcp_exec_simple_source_tool(state, "check", arguments, extra_flags)
+}
+
 fn mcp_tool_fmt(state: McpServerState, arguments: LspJson) -> list[str] {
     let rs = mcp_resolve_source(state, arguments)
     if rs[0] != "1" { return mcp_tool_err(rs[1]) }
@@ -26195,7 +26377,7 @@ fn mcp_tool_api(state: McpServerState, arguments: LspJson) -> list[str] {
 fn mcp_tools_list_json() -> str {
     let src_or_path = "\"path\":{\"type\":\"string\",\"description\":\"Path to a .wysna file inside the server root.\"},\"source\":{\"type\":\"string\",\"description\":\"Inline Wysna source text (alternative to path).\"}"
     let mut ts: list[str] = []
-    ts.append("{\"name\":\"wysna_check\",\"description\":\"Type-check Wysna code. Returns every independent error with byte spans, expected/found facts and candidate fixes (wysna.tool-result/1).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + "}}}")
+    ts.append("{\"name\":\"wysna_check\",\"description\":\"Type-check Wysna code. Returns every independent error with byte spans, expected/found facts and candidate fixes (wysna.tool-result/1).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"allow_capabilities\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional allowlist of modeled capability names.\"},\"deny_capabilities\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional denylist of modeled capability names.\"}}}}")
     ts.append("{\"name\":\"wysna_fix\",\"description\":\"Compute (and optionally apply) machine-applicable fixes for diagnostics. Returns the corrected source and the diagnostics that remain.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"apply\":{\"type\":\"boolean\",\"description\":\"Write the fix to 'path' (default false).\"},\"include_maybe\":{\"type\":\"boolean\",\"description\":\"Also use heuristic 'maybe' fixes.\"}}}}")
     ts.append("{\"name\":\"wysna_fmt\",\"description\":\"Return the canonical formatting of Wysna code.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + "}}}")
     ts.append("{\"name\":\"wysna_explain\",\"description\":\"Static effect and capability report for a program.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + "}}}")
@@ -26229,7 +26411,7 @@ fn mcp_handle_tool_call(state: McpServerState, id_raw: str, params: LspJson) -> 
     }
     let mut res: list[str] = ["1", "{}"]
     if name == "wysna_check" {
-        res = mcp_exec_simple_source_tool(state, "check", arguments, [])
+        res = mcp_tool_check(state, arguments)
     } elif name == "wysna_fmt" {
         res = mcp_tool_fmt(state, arguments)
     } elif name == "wysna_explain" {
@@ -26420,17 +26602,38 @@ fn run_compiler() -> unit ! IoError {
     if cmd == "check" {
         let mut target = ""
         let mut legacy = false
+        let mut allow_raw = ""
+        let mut deny_raw = ""
+        let mut has_allow = false
+        let mut has_deny = false
         let mut i = 1
         while i < len(clean) {
             let a = clean[i]
             if a == "--output-format=json-v1" { i = i + 1 }
             elif a == "--output-format" and i + 1 < len(clean) { i = i + 2 }
             elif a == "--json" { legacy = true i = i + 1 }
-            elif len(a) > 0 and a[0] != "-" and target == "" { target = a i = i + 1 }
+            elif a == "--allow" and i + 1 < len(clean) {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = clean[i + 1] i = i + 2
+            } elif len(a) > 8 and slice(a, 0, 8) == "--allow=" {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = slice(a, 8, len(a)) i = i + 1
+            } elif a == "--deny" and i + 1 < len(clean) {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = clean[i + 1] i = i + 2
+            } elif len(a) > 7 and slice(a, 0, 7) == "--deny=" {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = slice(a, 7, len(a)) i = i + 1
+            } elif len(a) > 0 and a[0] != "-" and target == "" { target = a i = i + 1 }
             else { report_error("<cli>", "W5002", 1, 1, "unknown option for check: " + a) }
         }
+        if has_allow and has_deny { report_error("<cli>", "W5002", 1, 1, "cannot combine --allow and --deny") }
+        let mut policy_mode = ""
+        let mut policy_caps: list[str] = []
+        if has_allow { policy_mode = "allow" policy_caps = sandbox_parse_cap_list(allow_raw) }
+        elif has_deny { policy_mode = "deny" policy_caps = sandbox_parse_cap_list(deny_raw) }
         if target == "" { report_error("<cli>", "W5002", 1, 1, "check requires a source file path") }
-        tool_handle_check_v1(target, legacy, json_v1)
+        tool_handle_check_v1(target, legacy, json_v1, policy_mode, policy_caps)
         return
     }
     if cmd == "fmt" {
@@ -26467,22 +26670,43 @@ fn run_compiler() -> unit ! IoError {
     for item in clean { cli.append(item) }
     if len(cli) > 1 and (cli[1] == "--check" or cli[1] == "--check-json") {
         let mut in_path = ""
+        let mut allow_raw = ""
+        let mut deny_raw = ""
+        let mut has_allow = false
+        let mut has_deny = false
         let mut i = 2
         while i < len(cli) {
             let a = cli[i]
             if a == "--output-format=json-v1" { i = i + 1 }
             elif a == "--output-format" and i + 1 < len(cli) { i = i + 2 }
-            elif len(a) > 0 and a[0] != "-" and in_path == "" { in_path = a i = i + 1 }
+            elif a == "--allow" and i + 1 < len(cli) {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = cli[i + 1] i = i + 2
+            } elif len(a) > 8 and slice(a, 0, 8) == "--allow=" {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = slice(a, 8, len(a)) i = i + 1
+            } elif a == "--deny" and i + 1 < len(cli) {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = cli[i + 1] i = i + 2
+            } elif len(a) > 7 and slice(a, 0, 7) == "--deny=" {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = slice(a, 7, len(a)) i = i + 1
+            } elif len(a) > 0 and a[0] != "-" and in_path == "" { in_path = a i = i + 1 }
             else {
                 eprint("[W5002] Usage: Wysna Compiler --check INPUT")
                 exit(2)
             }
         }
+        if has_allow and has_deny { report_error("<cli>", "W5002", 1, 1, "cannot combine --allow and --deny") }
+        let mut policy_mode = ""
+        let mut policy_caps: list[str] = []
+        if has_allow { policy_mode = "allow" policy_caps = sandbox_parse_cap_list(allow_raw) }
+        elif has_deny { policy_mode = "deny" policy_caps = sandbox_parse_cap_list(deny_raw) }
         if in_path == "" {
             eprint("[W5002] Usage: Wysna Compiler --check INPUT")
             exit(2)
         }
-        tool_handle_check_v1(in_path, cli[1] == "--check-json", json_v1)
+        tool_handle_check_v1(in_path, cli[1] == "--check-json", json_v1, policy_mode, policy_caps)
         return
     }
     if len(cli) > 1 and (cli[1] == "--fmt" or cli[1] == "--fmt-write") {
@@ -26544,8 +26768,11 @@ fn run_compiler() -> unit ! IoError {
             else { positional.append(arg) ci = ci + 1 }
         }
         if has_allow and has_deny { report_error("<cli>", "W5002", 1, 1, "cannot combine --allow and --deny") }
-        if (sandbox_on or has_allow or has_deny) and mode_flag != "--emit-c-mir" {
-            report_error("<cli>", "W5002", 1, 1, "--sandbox/--allow/--deny is supported only with --emit-c-mir")
+        if sandbox_on and mode_flag != "--emit-c-mir" {
+            report_error("<cli>", "W5002", 1, 1, "--sandbox is supported only with --emit-c-mir")
+        }
+        if (has_allow or has_deny) and mode_flag != "--emit-c-mir" and mode_flag != "--check-mir" {
+            report_error("<cli>", "W5002", 1, 1, "--allow/--deny is supported only with --emit-c-mir or --check-mir")
         }
         if (len(positional) != 1 and len(positional) != 2) or (mode_flag == "--check-mir" and len(positional) != 1) {
             eprint("[W5002] Usage: Wysna Compiler --emit-mir INPUT")
@@ -26557,6 +26784,11 @@ fn run_compiler() -> unit ! IoError {
         let module = if mode_flag == "--check-mir" { mir_build(checked) } else { mir_build_optimized(checked) }
         if mode_flag == "--check-mir" {
             mir_verify(module)
+            if has_allow or has_deny {
+                let s_mode = if has_deny { "deny" } else { "allow" }
+                let s_caps = if has_deny { sandbox_parse_cap_list(deny_raw) } else { sandbox_parse_cap_list(allow_raw) }
+                let _hdr = sandbox_enforce_and_header(module, in_file, s_mode, s_caps)
+            }
             let warnings = lint_collect_warnings(checked, source, in_file)
             lint_print_warnings_stderr(warnings)
         } else {

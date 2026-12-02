@@ -1969,7 +1969,7 @@ fn tool_handle_explain(args: list[str], json_mode: bool) -> unit {
     exit(0)
 }
 
-fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool) -> unit {
+fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool, policy_mode: str, policy_caps: list[str]) -> unit {
     let loaded = module_read_text_or_overlay(file)
     if loaded[0] != "1" {
         report_error(file, "W5003", 1, 1, "cannot read input file: " + file)
@@ -1980,9 +1980,38 @@ fn tool_handle_check_v1(file: str, legacy_json: bool, json_v1: bool) -> unit {
     mir_verify(module)
     let warnings = lint_collect_warnings(checked, src, file)
     let warnings_json = lint_warnings_json(warnings, src)
+    let mut arc_cycles = 0
+    for w in warnings {
+        if w.code == "W6002" { arc_cycles = arc_cycles + 1 }
+    }
+    let facts = sandbox_analyze_module(checked, module)
+    let mut violations: list[str] = []
+    let mut policy_json = "null"
+    let mut policy_failed = false
+    if policy_mode != "" {
+        violations = sandbox_policy_violations(facts, policy_mode, policy_caps)
+        policy_failed = len(facts.untrusted_externs) > 0 or len(violations) > 0
+        policy_json = safety_policy_summary_json(policy_mode, tool_str_list_json(policy_caps), true, not policy_failed, tool_str_list_json(violations))
+    }
+    let safety_json = safety_facts_json(true, tool_str_list_json(facts.capabilities), tool_str_list_json(facts.untrusted_externs), arc_cycles, facts.contracts, policy_json)
+    if policy_failed {
+        let msg = if len(facts.untrusted_externs) > 0 {
+            "Capability policy cannot allow untrusted foreign declarations: " + join_strings(facts.untrusted_externs, ", ")
+        } elif policy_mode == "deny" {
+            "Capability policy denied modeled capabilities: " + join_strings(violations, ", ")
+        } else {
+            "Capability policy does not allow modeled capabilities: " + join_strings(violations, ", ")
+        }
+        if json_v1 {
+            let d_rec = diag_record_json("W5006", "capability-policy", "error", msg, file, 1, 1, src)
+            diag_write_output(diag_tool_envelope_json("check", "diagnostic_error", 1, "[" + d_rec + "]", "safety_facts", safety_json, "[]"))
+            exit(1)
+        }
+        report_error(file, "W5006", 1, 1, msg)
+    }
     let fn_count = str(len(module.functions))
     if json_v1 {
-        diag_write_output(diag_tool_envelope_json("check", "ok", 0, warnings_json, "", "", "[]"))
+        diag_write_output(diag_tool_envelope_json("check", "ok", 0, warnings_json, "safety_facts", safety_json, "[]"))
     } elif legacy_json {
         diag_write_output(("{\"schema_version\":\"wysna.cli.result/1\",\"compiler_version\":\"" + tool_compiler_version() + "\",\"command\":\"check\",\"ok\":true,\"exit_code\":0,\"diagnostics\":") + warnings_json + ",\"data\":{\"file\":" + diag_json_quote(file) + ",\"functions\":" + fn_count + "}}")
     } else {

@@ -10,9 +10,21 @@
 - Design-by-Contract (`requires` / `ensures`) exported to Draft 2020-12 tool schemas (`wysna schema`).
 - Optional SQLite C FFI persistence (`native/ops_sqlite.c` linked with `--library sqlite3`).
 
+## Quick Showcase
+
+Run the end-to-end 1-command showcase (`safety_facts`, fail-closed `W5006` capability gating, project check & tests, native build `--demo`, and contract schemas):
+
+```sh
+./tools/demo_audit_ops.sh
+# or: make demo
+# or against a Native SDK binary: ./tools/demo_audit_ops.sh --wysna /path/to/bin/wysna
+```
+
 ## Usage (Standalone Native SDK — Zero Python)
 
 ```sh
+wysna check --output-format=json-v1 examples/audit-ops/src/main.wysna
+wysna check --deny=filesystem.read --output-format=json-v1 examples/audit-ops/src/main.wysna
 wysna project check --manifest examples/audit-ops/wysna.toml --output-format=json-v1
 wysna project test --manifest examples/audit-ops/wysna.toml
 wysna project build --manifest examples/audit-ops/wysna.toml -o /tmp/audit-ops --profile release
