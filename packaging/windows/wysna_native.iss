@@ -17,30 +17,38 @@ AppName=Wysna Language (Native SDK)
 AppVersion={#WysnaVersion}
 AppPublisher=WySofia S.A.S.
 AppPublisherURL=https://wysna.wysofia.com/
+AppSupportURL=https://github.com/WashingtonYandun/Wysna/issues
+AppUpdatesURL=https://github.com/WashingtonYandun/Wysna/releases
 DefaultDirName={localappdata}\Programs\Wysna
 DefaultGroupName=Wysna Language
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible and not arm64
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
+DisableWelcomePage=no
 DisableDirPage=no
 DisableProgramGroupPage=yes
+DisableReadyPage=yes
+ShowLanguageDialog=auto
 ChangesEnvironment=yes
 Compression={#WysnaCompression}
-#if WysnaCompression == "none"
 SolidCompression=no
-#else
-SolidCompression=yes
-#endif
 OutputDir={#OutputDir}
 #ifdef OutputBaseName
 OutputBaseFilename={#OutputBaseName}
 #else
 OutputBaseFilename=wysna-{#WysnaVersion}-native-x86_64-windows-setup
 #endif
+SetupIconFile=wysna.ico
 UninstallDisplayIcon={app}\bin\wysna.exe
+UninstallDisplayName=Wysna Language {#WysnaVersion} (Native SDK)
 LicenseFile={#BundleDir}\LICENSE
 WizardStyle=modern
+WizardImageFile=wizard-banner.bmp
+WizardSmallImageFile=wizard-small.bmp
+WizardImageStretch=no
+WizardImageBackColor=$0020120B
+WizardResizable=no
 CloseApplications=yes
 RestartApplications=no
 
@@ -61,11 +69,11 @@ Name: addtopath; Description: {cm:AddToPath}
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Wysna Language"; Filename: "{cmd}"; Parameters: "/K """"{app}\open-terminal.cmd"""""; WorkingDir: "{userdocs}"
+Name: "{group}\Wysna Language"; Filename: "{cmd}"; Parameters: "/K """"{app}\open-terminal.cmd"""" --no-spawn"; WorkingDir: "{userdocs}"
 Name: "{group}\Uninstall Wysna Language"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{cmd}"; Parameters: "/K """"{app}\open-terminal.cmd"""""; WorkingDir: "{userdocs}"; Description: "{cm:OpenTerminal}"; Flags: postinstall nowait skipifsilent
+Filename: "{cmd}"; Parameters: "/K """"{app}\open-terminal.cmd"""" --no-spawn"; WorkingDir: "{userdocs}"; Description: "{cm:OpenTerminal}"; Flags: postinstall nowait skipifsilent
 
 [Messages]
 english.FinishedLabel=Wysna Native SDK is installed with its self-hosted compiler and embedded Zig C toolchain.%n%nOpen any terminal (PowerShell or cmd) and run: wysna --version%n%nNo Python or Visual Studio installation is required.
