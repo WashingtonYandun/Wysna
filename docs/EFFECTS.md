@@ -34,27 +34,30 @@ Exit status is `0` on success, `1` for source/semantic diagnostics, `2` for usag
 errors, and `3` for filesystem failures. `--output-format=json-v1` emits one
 tool-result document, including on errors.
 
-## Static execution policy
+## Static execution and check policy
 
-`wysna run --deny=CAP,...` or `wysna run --allow=CAP,...` computes this report
-before interpretation and refuses execution with `W5006` when the program violates
-the policy. Capability names are `stdio`, `arguments`, `environment`, `clock`,
-`filesystem.read`, `filesystem.write`, `network`, `processes`, `process-control`
-and `native-ffi`. `unknown` is a report sentinel, not a policy capability. Explicit
-backend selection and non-run commands are rejected as usage errors because the gate
-only covers interpreted Seed execution.
+`wysna check --allow=CAP,...`, `wysna check --deny=CAP,...`, and `wysna run --allow=CAP,...` / `--deny=CAP,...` evaluate capability policies statically over resolved MIR and refuse violations with `W5006`. Capability names are `stdio`, `arguments`, `environment`, `clock`, `filesystem.read`, `filesystem.write`, `network`, `processes`, `process-control` and `native-ffi`. `unknown` is a report sentinel, not a policy capability.
 
-The gate is conservative: it refuses any program whose report is not
-`complete_within_model`, including indirect calls and uncontrolled FFI. This is a
-pre-execution gate over modeled source effects. It also rejects untrusted external
-declarations even when they are not called, because the interpreter binds them
-before running the program. Explicit `--link-lib` is not accepted with a policy.
-For compiled C99 artifacts, Seed `wysna build --sandbox` / `wysna emit-c --sandbox`
-(with optional `--allow=CAP,...` or `--deny=CAP,...`) compiles `WYSNA_DENY_CAP_*`
-guards into the C99 runtime ABI so disallowed host operations trap with `[W5006]`.
-Neither mode is an operating-system kernel sandbox (`seccomp`/`pledge`), does not constrain
-`wysna project run`, and cannot prove that trusted runtime or external FFI code remains
-inside the policy.
+- **Static `check` policy (Seed, Selfhost, Native SDK, MCP):** Supported by `wysna check` (both human diagnostics and `--output-format=json-v1`) as well as MCP `wysna_check` (`allow_capabilities` / `deny_capabilities`). On violation, `check` exits with code `1`, emits `W5006`, and populates `safety_facts.policy` (`passed: false`, `violations: [...]`).
+- **Pre-execution `run` policy (Seed):** Refuses interpreted execution with `W5006` before running when the program violates the policy or when `complete_within_model` is `false`.
+- **C99 runtime `--sandbox` (Seed):** For compiled C99 artifacts, Seed `wysna build --sandbox` / `wysna emit-c --sandbox` (with optional `--allow=CAP,...` or `--deny=CAP,...`) compiles `WYSNA_DENY_CAP_*` guards into the C99 runtime ABI so disallowed host operations trap with `[W5006]`.
+
+Both `check` and `run` policies reject untrusted external declarations even when uncalled, reject explicit `--link-lib` combinations, and are static source/model gates rather than an OS kernel sandbox (`seccomp`/`pledge`).
+
+## Safety facts (`wysna.safety-facts/1`)
+
+Every `wysna check --output-format=json-v1` (and MCP `wysna_check`) envelope includes a top-level `safety_facts` object (`wysna.safety-facts/1`) reporting verified memory and contract posture with identical values across Seed and Selfhost:
+
+| Field | Type / Value | Meaning |
+| :--- | :--- | :--- |
+| `schema_version` | `"wysna.safety-facts/1"` | Versioned safety facts contract |
+| `memory_model` | `"arc+cow"` | Deterministic ARC + Copy-on-Write ownership model |
+| `checked` | `bool` | `true` once typechecking and MIR verification succeed (including when `W5006` fails); `false` on syntax/type errors |
+| `capabilities` | `string[]` | Sorted unique modeled capabilities reachable from the program entrypoint |
+| `untrusted_externs` | `string[]` | Sorted unique `extern` declarations outside bundled host contracts |
+| `arc_cycles` | `int` | Count of `W6002` strong nominal ARC reference cycles detected |
+| `contracts` | `int` | Count of deduplicated verified `requires` / `ensures` contract checks in lowered MIR |
+| `policy` | `object \| null` | `{mode, capabilities, passed, violations}` when `--allow`/`--deny` (or MCP capability arrays) is supplied |
 
 ## Model
 
