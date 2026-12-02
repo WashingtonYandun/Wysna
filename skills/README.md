@@ -1,6 +1,6 @@
 # Wysna Agent Skills
 
-Portable [Agent Skills](https://agentskills.io/) for **Antigravity**, **Codex / Cursor**, and **Claude Code** so AI coding agents write idiomatic Wysna 1.1 code, build and install reusable packages, and run checked edits with minimal tokens.
+Portable [Agent Skills](https://agentskills.io/) for **Antigravity**, **Codex / Cursor**, and **Claude Code** so AI coding agents write idiomatic Wysna 1.2 code, build and install reusable packages, and run checked edits with minimal tokens.
 
 ## Included Skills
 

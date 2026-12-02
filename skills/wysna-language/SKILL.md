@@ -1,10 +1,10 @@
 ---
 name: wysna-language
 description: >-
-  Write, debug, and review idiomatic Wysna 1.1 source code (.wysna). Use whenever creating, editing, refactoring, or explaining Wysna programs, functions, structs, classes, interfaces, error channels, workers, or standard library calls.
+  Write, debug, and review idiomatic Wysna 1.2 source code (.wysna). Use whenever creating, editing, refactoring, or explaining Wysna programs, functions, structs, classes, interfaces, error channels, workers, or standard library calls.
 ---
 
-# Wysna Language Guide (v1.1)
+# Wysna Language Guide (v1.2)
 
 Wysna is a statically typed, compiled general-purpose and agent-first language with deterministic Atomic ARC + Copy-on-Write value semantics, explicit nullability (`T?`), recoverable error channels (`T ! E`), and C99 / WASI / browser WebAssembly targets.
 
