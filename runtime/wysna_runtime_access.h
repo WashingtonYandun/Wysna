@@ -277,6 +277,60 @@ static inline WVal wysna_list_get_owned_at(WVal obj, int64_t idx,
     return wysna_clone(wysna_list_load(b, (int32_t)idx));
 }
 
+static inline WVal wysna_list_get_borrowed_at(WVal obj, int64_t idx,
+                                              const char* file, int32_t line, int32_t col) {
+    WListBuf* b = wysna_as_list(obj);
+    if (W_UNLIKELY(!b || (uint64_t)idx >= (uint64_t)b->len)) {
+        wysna_runtime_set_position(file, line, col);
+        wysna_runtime_fail("W4002", "List index out of bounds (index %" PRId64 ", length %" PRId32 ")", idx, b ? b->len : 0);
+    }
+    return wysna_list_load(b, (int32_t)idx);
+}
+
+static inline WListScalarView wysna_list_scalar_ro_view(WVal obj) {
+    WListScalarView view = { NULL, 0 };
+    WListBuf* b = wysna_as_list(obj);
+    if (W_LIKELY(b && !wysna_list_is_u8(b))) {
+        view.data = b->data;
+        view.len = b->len;
+    }
+    return view;
+}
+
+static inline WListScalarView wysna_list_scalar_rw_view(WVal obj) {
+    WListScalarView view = { NULL, 0 };
+    WListBuf* b = wysna_as_list(obj);
+    if (W_LIKELY(b && wysna_rc_load(&b->refcount) == 1 && b->scalar_only == 1)) {
+        view.data = b->data;
+        view.len = b->len;
+    }
+    return view;
+}
+
+static inline double wysna_sdata_get_float_at(const WVal* sdata, int32_t slen, WVal obj, int64_t idx,
+                                              const char* file, int32_t line, int32_t col) {
+    if (W_LIKELY(sdata && (uint64_t)idx < (uint64_t)slen)) {
+        return wysna_as_float(sdata[(int32_t)idx]);
+    }
+    return wysna_list_get_float_at(obj, idx, file, line, col);
+}
+
+static inline int64_t wysna_sdata_get_int_at(const WVal* sdata, int32_t slen, WVal obj, int64_t idx,
+                                             const char* file, int32_t line, int32_t col) {
+    if (W_LIKELY(sdata && (uint64_t)idx < (uint64_t)slen)) {
+        return wysna_as_int(sdata[(int32_t)idx]);
+    }
+    return wysna_list_get_int_at(obj, idx, file, line, col);
+}
+
+static inline bool wysna_sdata_get_bool_at(const WVal* sdata, int32_t slen, WVal obj, int64_t idx,
+                                           const char* file, int32_t line, int32_t col) {
+    if (W_LIKELY(sdata && (uint64_t)idx < (uint64_t)slen)) {
+        return wysna_as_bool(sdata[(int32_t)idx]);
+    }
+    return wysna_list_get_bool_at(obj, idx, file, line, col);
+}
+
 static inline int64_t wysna_list_iteration_get_int_at(WVal value, int32_t index,
                                                       const char* file, int32_t line, int32_t col) {
     return wysna_as_int(wysna_list_iteration_get_at(value, index, file, line, col));
@@ -295,7 +349,7 @@ static inline bool wysna_list_iteration_get_bool_at(WVal value, int32_t index,
 /* Physical field offsets resolved and checked before MIR reaches the backend. */
 static inline WVal wysna_field_get_at(WVal object, int32_t index) {
     WStructBuf* st = wysna_as_struct(object);
-    if (!st || index < 0 || index >= st->len)
+    if (W_UNLIKELY(!st || index < 0 || index >= st->len))
         wysna_runtime_fail("W4003", "Invalid physical field read");
     return st->vals[index];
 }
@@ -357,8 +411,15 @@ WYSNA_RT_FN WVal wysna_list_append_slow(WVal* list_val, WVal item) {
     WListBuf* b = wysna_as_list(*list_val);
     if (b->len >= b->cap) {
         if (b->cap > INT32_MAX / 2) wysna_runtime_fail("W4003", "List too large");
-        b->cap = b->cap > 0 ? b->cap * 2 : 4;
-        b->data = (WVal*)wysna_realloc_safe(b->data, wysna_list_element_size(b) * b->cap);
+        int32_t new_cap = b->cap > 0 ? b->cap * 2 : WYSNA_LIST_INLINE_CAP;
+        if (wysna_list_uses_inline(b)) {
+            WVal* heap_data = (WVal*)wysna_alloc_safe(sizeof(WVal) * (size_t)new_cap);
+            if (b->len > 0) memcpy(heap_data, b->inline_data, sizeof(WVal) * (size_t)b->len);
+            b->data = heap_data;
+        } else {
+            b->data = (WVal*)wysna_realloc_safe(b->data, wysna_list_element_size(b) * (size_t)new_cap);
+        }
+        b->cap = new_cap;
     }
     if (wysna_list_is_u8(b)) {
         ((uint8_t*)b->data)[b->len++] = wysna_as_u8(item);
@@ -473,6 +534,30 @@ static inline void wysna_list_set_bool_at(WVal* list_val, int64_t idx, bool valu
         return;
     }
     wysna_list_set_slow_at(list_val, idx, wysna_bool(value), file, line, col);
+}
+
+static inline WListScalarView wysna_list_set_float_slow_view(
+    WVal* list_val, int64_t idx, double value,
+    const char* file, int32_t line, int32_t col
+) {
+    wysna_list_set_slow_at(list_val, idx, wysna_float(value), file, line, col);
+    return wysna_list_scalar_rw_view(*list_val);
+}
+
+static inline WListScalarView wysna_list_set_int_slow_view(
+    WVal* list_val, int64_t idx, int64_t value,
+    const char* file, int32_t line, int32_t col
+) {
+    wysna_list_set_slow_at(list_val, idx, wysna_int(value), file, line, col);
+    return wysna_list_scalar_rw_view(*list_val);
+}
+
+static inline WListScalarView wysna_list_set_bool_slow_view(
+    WVal* list_val, int64_t idx, bool value,
+    const char* file, int32_t line, int32_t col
+) {
+    wysna_list_set_slow_at(list_val, idx, wysna_bool(value), file, line, col);
+    return wysna_list_scalar_rw_view(*list_val);
 }
 
 WYSNA_RT_FN WVal wysna_list_pop(WVal* list_val) {

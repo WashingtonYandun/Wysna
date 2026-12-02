@@ -1979,9 +1979,8 @@ WYSNA_RT_FN WVal wysna_await(WVal val) {
                 if (failed) {
                     WVal err = wysna_member_get(val, "error");
                     char* msg_copy = NULL;
-                    WEnumBuf* en = wysna_as_enum(err);
-                    if (en && en->variant && strcmp(en->variant, "Some") == 0 && en->has_payload) {
-                        WVal inner_err = en->payload;
+                    if (!wysna_is_none(err)) {
+                        WVal inner_err = wysna_peek_optional(err);
                         if (wysna_tag(inner_err) == W_STR) {
                             char err_buf[7];
                             size_t len = 0;

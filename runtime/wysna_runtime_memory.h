@@ -262,7 +262,7 @@ static inline void wysna_dispose_struct(WStructBuf* st) {
 }
 
 static inline void wysna_dispose_list(WListBuf* b) {
-    free(b->data);
+    wysna_list_free_data(b);
     b->data = NULL;
     b->refcount = -1;
 #if !defined(WYSNA_HAS_ASAN)
@@ -591,7 +591,7 @@ static void wysna_release_graph(WVal v) {
                             wysna_release_work_push(&work, &count, &capacity, &heap_work, b->data[i]);
                         }
                     }
-                    free(b->data);
+                    wysna_list_free_data(b);
                     b->data = NULL;
                     b->refcount = -1;
 #if !defined(WYSNA_HAS_ASAN)
@@ -872,12 +872,14 @@ static inline WVal wysna_assign(WVal* dst, WVal owned_src) {
 
 static inline bool wysna_is_none(WVal value) {
     if (value.bits == WVAL_NONE_BITS) return true;
-    WEnumBuf* en = wysna_as_enum(value);
+    if (W_LIKELY(wysna_hi(value) != WVAL_HI_ENUM)) return false;
+    WEnumBuf* en = (WEnumBuf*)(uintptr_t)wysna_payload(value);
     return en && en->variant && en->variant[0] == 'N' && strcmp(en->variant, "None") == 0 &&
            en->enum_name && en->enum_name[0] == 'O' && strcmp(en->enum_name, "Option") == 0;
 }
 
 static inline WVal wysna_peek_optional(WVal value) {
+    if (W_LIKELY(wysna_hi(value) != WVAL_HI_ENUM)) return value;
     WEnumBuf* en = wysna_as_enum(value);
     if (W_LIKELY(en && en->has_payload && en->variant && en->variant[0] == 'S' &&
                  en->variant[1] == 'o' && en->variant[2] == 'm' && en->variant[3] == 'e' &&
@@ -890,6 +892,7 @@ static inline WVal wysna_peek_optional(WVal value) {
 }
 
 static inline WVal wysna_unwrap_optional(WVal value) {
+    if (W_LIKELY(wysna_hi(value) != WVAL_HI_ENUM)) return wysna_clone(value);
     WEnumBuf* en = wysna_as_enum(value);
     if (W_LIKELY(en && en->has_payload && en->variant && en->variant[0] == 'S' &&
                  en->variant[1] == 'o' && en->variant[2] == 'm' && en->variant[3] == 'e' &&

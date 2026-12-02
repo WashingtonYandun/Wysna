@@ -33,8 +33,14 @@ typedef enum {
     W_POINTER
 } WTag;
 
-struct WVal;
+#define W_RUNTIME_ABI_VERSION 3
+struct WVal {
+    uint64_t bits;
+};
 typedef struct WVal WVal;
+typedef WVal WVal64;
+
+#define WYSNA_LIST_INLINE_CAP 4
 
 typedef struct {
     int32_t refcount;
@@ -43,7 +49,23 @@ typedef struct {
     uint8_t scalar_only;
     uint8_t flags;
     WVal* data;
+    WVal inline_data[WYSNA_LIST_INLINE_CAP];
 } WListBuf;
+
+static inline bool wysna_list_uses_inline(const WListBuf* b) {
+    return b && b->data == b->inline_data;
+}
+
+static inline void wysna_list_free_data(WListBuf* b) {
+    if (b->data && b->data != b->inline_data) {
+        free(b->data);
+    }
+}
+
+typedef struct {
+    WVal* data;
+    int32_t len;
+} WListScalarView;
 
 typedef struct {
     int32_t refcount;
@@ -375,11 +397,6 @@ static WYSNA_THREAD_LOCAL int32_t wysna_worker_depth = 0;
  * - 0x0001_0000_0000_0000..0xFFF1_0000_0000_0000: IEEE-754 double + WVAL_DOUBLE_OFFSET
  * - 0xFFF2..0xFFFF: 14 distinct 48-bit tag bands (inline int48, SSO 0..6B, strings, heap containers, boxes, ext)
  */
-#define W_RUNTIME_ABI_VERSION 3
-struct WVal {
-    uint64_t bits;
-};
-typedef WVal WVal64;
 
 #define WVAL_DOUBLE_OFFSET    UINT64_C(0x0001000000000000)
 #define WVAL_DOUBLE_MAX_ENC   UINT64_C(0xFFF0000000000000)
