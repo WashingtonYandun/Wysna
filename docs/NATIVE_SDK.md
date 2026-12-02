@@ -78,15 +78,9 @@ wysna build program.wysna --include-dir vendor/include --link vendor/adapter.c -
 
 `--link` accepts a file, `--library` a library name, and `--include-dir` and `--library-dir` existing directories. These are argument-vector operations, never shell fragments. Libraries must be compatible with the SDK target and architecture; a host SDK that supplies only arm64e symbols is not sufficient for an arm64 target. HTTP requires separately installed libcurl 8.3 or newer and its include/link inputs; libcurl is not part of the offline core bundle.
 
-## Paquetes reproducibles para agentes
+## Reproducible Packages for Agents
 
-`wysna packages pack|fetch|add|remove|restore` se ejecuta en Selfhost. El SDK lo
-anuncia en `native-sdk.json` y admite archivos USTAR v1 fijados por SHA-256.
-`fetch` verifica el archivo y crea la caché; `add` modifica explícitamente el
-manifiesto; `project lock` registra el contenido. `restore` reconstruye `vendor/`
-desde la caché sin red y conserva `wysna.lock`. Las operaciones admiten
-`--output-format=json-v1`. No se ejecutan hooks de instalación ni se requiere
-Python. No existe todavía un registro público ni resolución de versiones remotas.
+`wysna init|add|install|remove` and `wysna packages list|search|pack|fetch|add|remove|restore` run natively in Selfhost (zero Python). The SDK advertises them in `native-sdk.json`, pins USTAR v1 archives by SHA-256 inside `vendor/<sha256>`, flattens transitive dependencies via hoisting, and supports local directories, `.tar` files, HTTP/HTTPS/`file://` URLs, and static `wysna.registry-index/1` JSON indexes without running arbitrary install hooks. `fetch` verifies checksums and populates the cache, `add`/`install` materialize and update `wysna.toml` + `wysna.lock`, and `install --frozen --offline` / `restore` rebuild `vendor/` strictly offline from cache. All subcommands support `--output-format=json-v1`.
 
 ## Files, caches and updates
 
@@ -108,50 +102,26 @@ Seed lowers the compiler source through verified HIR/MIR and emits `bootstrap.c`
 
 CI must build and test each announced platform independently, including an installation outside the checkout without host Python or CC discovery. A successful build on one platform does not certify another platform. Archive artifacts are development builds; release promotion remains separate.
 
-## Arrancar el compilador desde un SDK nativo
+## Bootstrapping the Compiler from a Native SDK
 
-En macOS arm64 y Linux x64, ejecuta desde un checkout con el compilador
-consolidado en `selfhost/compiler.wysna`. Usa como entrada un SDK nativo
-cuyo archivo hayas verificado con las sumas de su distribución.
+On macOS arm64 and Linux x64, run from a checkout with the bundled compiler in `selfhost/compiler.wysna`, passing an existing Native SDK verified against its release checksums:
 
 ```sh
-tools/bootstrap_from_native.sh /ruta/al/sdk /ruta/a/un/directorio-nuevo
+tools/bootstrap_from_native.sh /path/to/sdk /path/to/new-output-dir
 ```
 
-El SDK anterior construye el primer compilador con el Zig incluido. Las tres
-etapas compiladas deben emitir C idéntico a partir de las mismas fuentes.
-El último compilador queda en `stage3` dentro del directorio de salida. Este
-recorrido usa el compilador, Zig y herramientas del sistema POSIX. El flujo
-de empaquetado oficial todavía usa el arranque y los validadores de Seed.
+The prior SDK builds Stage 1 with its bundled Zig; all three stages must emit identical C from the same compiler sources, leaving the final binary under `stage3` inside the output directory using the compiler, Zig, and POSIX tools (official release packaging still uses the Seed bootstrap and validators).
 
-Tanto en proyectos sin dependencias como en proyectos con dependencias de
-paquetes locales, `project lock` genera el mismo lockfile que Seed y `--frozen`
-comprueba el manifiesto, las versiones y las huellas SHA-256 de sus entradas.
+Both dependency-free workspaces and projects with package dependencies emit matching `wysna.lock` files from `project lock`, and `--frozen` validates manifests, toolchain versions, and input SHA-256 checksums.
 
-## Comandos WASI con Zig empaquetado
+## WASI Commands with Bundled Zig
 
 ```sh
 wysna build --target=wasi main.wysna -o main.wasm --output-format=json-v1
 ```
 
-El SDK construye un módulo WASI Preview 1 y devuelve el perfil
-`wasi-command`, el triple `wasm32-wasip1` y el artefacto `wasm_module`.
-La compilación usa Zig empaquetado y reserva 1 MiB de pila del huésped.
-El perfil comprueba capacidades y rechaza red, procesos y FFI nativa.
+The SDK builds a WASI Preview 1 module returning profile `wasi-command`, triple `wasm32-wasip1`, and artifact `wasm_module`, using bundled Zig and reserving a 1 MiB guest stack while rejecting network, process, and native FFI capabilities. Execute the module with a WASI runtime declaring explicit preopens; Seed supports WASI project execution and manifests, and CI verifies each platform SDK binary against Wasmtime on Linux.
 
-Ejecuta el artefacto con un runner WASI y declara los recursos que puede
-recibir el huésped. Seed ofrece la ejecución y los manifiestos de proyecto
-WASI. CI construye un módulo con el SDK instalado de cada sistema y lo
-ejecuta con Wasmtime en Linux.
+## Agent Project Testing
 
-## Pruebas de proyecto por agentes
-
-El SDK implementa el [protocolo de pruebas de proyecto](PROJECTS.md#pruebas-para-agentes-de-ia)
-con planes, selección exacta, descubrimiento explícito, precondición SHA-256,
-JSON/JUnit, fixtures y captura limitada. El timeout de cada caso incluye sus
-fases de compilación y ejecución. `wysna test PATH` conserva su contrato separado
-de fixtures del compilador y archivos `.expected`.
-
-El [perfil Linux aislado](ISOLATED_SDK.md) ejecuta el SDK instalado dentro de un
-contenedor sin red, con directorio de proyecto de solo lectura, cuotas de CPU y
-memoria y resultados JSON para el agente.
+The SDK implements the [project test protocol](PROJECTS.md#project-tests-for-ai-agents) with hash-locked plans, exact case selection, `--discover`, JSON/JUnit reports, temporary fixtures, and bounded stream capture (`wysna test PATH` keeps its compiler fixture/.expected contract). The [isolated Linux profile](ISOLATED_SDK.md) runs the installed SDK inside an offline container with a read-only project root, CPU/memory quotas, and JSON output.

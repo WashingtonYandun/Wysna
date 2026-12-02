@@ -1,27 +1,27 @@
-# Rendimiento del SDK nativo
+# Native SDK Performance
 
-Medición del 24 de noviembre de 2026 en Apple M3 con macOS 26.6.2 ARM64. Se comparan el SDK de referencia `177954c`, cuyo árbol coincide con `main` en `5aa0ac7`, y el candidato `05de9ac`.
+Measured on November 24, 2026 on an Apple M3 running macOS 26.6.2 ARM64. Compares reference SDK `177954c` (matching `main` at `5aa0ac7`) against candidate `05de9ac`.
 
-## Resultados
+## Results
 
-- **Ordenamiento estable de 16.384 enteros.** La mediana bajó de 21,47 a 13,45 ms. El runtime registró 49.151 objetos asignados en la referencia y 16.385 en el candidato.
-- **Rollback de 40.000 operaciones.** La mediana bajó de 9,11 a 7,29 ms. Las retenciones ARC bajaron de 480.016 a 200.014. Se mantuvo el resultado del rollback y el chequeo de memoria reportó cero objetos vivos al salir.
-- **Diccionario de 50.000 enteros con 120.000 consultas.** La mediana bajó de 7,58 a 7,11 ms. La carga incluye aciertos y fallos.
-- **Compilador con un literal de 4.096 elementos.** `check` bajó de 151,85 a 128,00 ms y `emit-c` bajó de 177,05 a 149,73 ms. Ambos SDK emitieron los mismos 287.667 bytes de C para esa entrada.
-- **Arranque del CLI mínimo.** La mediana quedó en 1,72 y 1,70 ms. El binario pasó de 90.376 a 90.392 bytes.
+- **Stable sort of 16,384 integers.** Median latency dropped from 21.47 to 13.45 ms. The runtime recorded 49,151 allocated objects on the reference build and 16,385 on the candidate.
+- **Rollback of 40,000 operations.** Median latency dropped from 9.11 to 7.29 ms. ARC retains dropped from 480,016 to 200,014. The rollback result matched and leak detection reported zero live objects at exit.
+- **Dictionary of 50,000 integers with 120,000 lookups.** Median latency dropped from 7.58 to 7.11 ms. Workload includes both hits and misses.
+- **Compiler with a 4,096-element literal.** `check` dropped from 151.85 to 128.00 ms and `emit-c` dropped from 177.05 to 149.73 ms. Both SDKs emitted the exact same 287,667 bytes of C for that input.
+- **Minimal CLI startup.** Median latency remained 1.72 vs 1.70 ms. Binary size moved from 90,376 to 90,392 bytes.
 
-Las cifras se limitan a estos programas y a este entorno. Genera las muestras completas, el p95, los tamaños, los SHA y los contadores de memoria localmente con `python3 bench/native_hotpaths/run.py`.
+Numbers apply strictly to these programs and environment. Generate full samples, p95, binary sizes, SHA digests, and memory counters locally with `python3 bench/native_hotpaths/run.py`.
 
-## Reproducción
+## Reproduction
 
-Construye cada SDK desde el commit correspondiente con `tools/package_native.py` y sus componentes fijados. Usa el programa de rollback del [comparativo de lenguajes](https://github.com/WashingtonYandun/Wysna/tree/5882f7a7e4670790ef247283f90b4bb45d78051d/bench/cross_language/cases/wysna/ledger). Ejecuta desde la raíz del repositorio con Python 3.10 o superior.
+Build each SDK from its corresponding commit using `tools/package_native.py` and its pinned components. Use the rollback program from the [cross-language benchmark](https://github.com/WashingtonYandun/Wysna/tree/5882f7a7e4670790ef247283f90b4bb45d78051d/bench/cross_language/cases/wysna/ledger). Run from the repository root with Python 3.10+.
 
 ```sh
 python3 bench/native_hotpaths/run.py \
-  --reference /ruta/sdk-referencia/bin/wysna \
-  --candidate /ruta/sdk-candidato/bin/wysna \
-  --ledger /ruta/al/ledger/main.wysna \
+  --reference /path/to/reference-sdk/bin/wysna \
+  --candidate /path/to/candidate-sdk/bin/wysna \
+  --ledger /path/to/ledger/main.wysna \
   --output bench/native_hotpaths/results-local.json
 ```
 
-Cada fila refleja 30 mediciones por SDK después de tres calentamientos en orden alternado. Los tiempos incluyen el proceso y su salida. Cada ejecución verifica el código de retorno y la salida esperada. Una ejecución adicional por programa registra los contadores ARC con la comprobación de memoria activa. El runner usa entradas sintéticas y cero llamadas a modelos.
+Each row reflects 30 measurements per SDK after three warmups in alternating order. Timings include process launch and stdout output. Every run verifies exit code and expected output. One additional run per program records ARC counters with memory leak checking enabled. The runner uses synthetic inputs and zero model calls.

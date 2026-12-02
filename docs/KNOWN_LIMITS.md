@@ -203,16 +203,11 @@ defaults must not change stderr or exit status based on build mode. Native runti
 
 ---
 
-## 6. Workers de CPU y scheduler de I/O
+## 6. CPU Workers and I/O Scheduler
 
-En el candidato R1, `std/algorithms` ejecuta callbacks de CPU comprobados sobre
-grafos privados. Map, batch y filter conservan los índices. Reduce combina los
-resultados secuencialmente de izquierda a derecha. `std/http.batch_get` usa la
-ruta de I/O del host en el scheduler.
+In the R1 baseline, `std/algorithms` executes verified CPU callbacks over private value graphs: `map`, `batch`, and `filter` preserve input indices, while `reduce` combines mapped values sequentially left-to-right. `std/http.batch_get` executes through the host scheduler I/O path.
 
-El [contrato de workers](WORKER_SAFETY.md) exige propiedad aislada y rechaza
-workers anidados, efectos de host y callbacks no verificables. TaskGroup,
-backpressure y cancelación pública siguen en R2.
+The [worker contract](WORKER_SAFETY.md) enforces isolated ownership and rejects nested workers, host effects, and uncheckable callbacks. TaskGroup, backpressure, and public cancellation APIs belong to R2.
 
 ---
 
@@ -223,19 +218,14 @@ backpressure y cancelación pública siguen en R2.
 | Chained assignment | HIR uses `HirAssignment`; the value is preserved and each index is evaluated once. The artificial depth limit was removed. |
 | Parser error recovery | Check and LSP recover up to 100 syntax diagnostics. JSON preserves the first error and adds `diagnostics`; recovered programs never execute. |
 | `wysna fmt` coverage | The gate checks idempotence and AST preservation across fixtures, runtime programs, recursive examples, the standard library, and self-hosted sources. It also runs generated trees before and after formatting. |
-| LSP | Seed y el SDK nativo admiten ediciones incrementales UTF‑16, diagnósticos, navegación, autocompletado, formato, tokens semánticos, información de firma, correcciones rápidas y renombrado entre archivos. Seed incluye además avisos `W6001`/`W6002`. |
+| LSP | Both Seed and the Native SDK support incremental UTF-16 edits, diagnostics, go-to-definition, completion, formatting, semantic tokens, signature help, code actions, and cross-file rename; Seed also emits `W6001`/`W6002` lints. |
 
 | Capability policy | Capability policies are enforced across BOTH interpreted Seed (`wysna run --allow=...` / `--deny=...`, `W5006` static pre-execution gate) AND Seed-compiled C99 binaries (`wysna build --sandbox` / `wysna emit-c --sandbox` with optional `--allow=...` or `--deny=...`, compiling `#define WYSNA_DENY_CAP_*` compile-time guards directly into the C99 runtime ABI and tripping `[W5006]` on disallowed host operations). This provides in-process capability enforcement; it is not an OS kernel/container sandbox (seccomp/pledge/chroot) for external C libraries or raw FFI (`--link-lib` cannot be combined with `--sandbox`). |
 | Dictionary keys | `int`, `str`, `bool`, `enum`, and hashable `tuple` composites; `float`, collections, functions, classes, and composites containing non-hashable elements are rejected with `W2010`. |
 | Standard library scope | Includes text (with Unicode 16.0.0 UAX #15 `NFC`/`NFD`), paths, filesystem, file/buffer I/O, stdin/stdout streams, resources, algorithms (incl. parallel pools), UTF-8, JSON, CSV (`std/csv`), `std/crypto` (SHA-256/HMAC + ChaCha20-Poly1305 AEAD + CSPRNG), `std/time` (calendar/ISO-8601), `std/environment`, `std/async` (timers + OS-thread `spawn`), process execution (`run` and `capture`), and HTTP client; see [standard library](STDLIB.md) for contracts and platform limits. |
 | Frozen experimental surfaces | `--backend=llvm-experimental` (and `LLVM SDK`) and `wysna service serve` are **FROZEN (`FREEZE`, ADR-00)**: preserved as bounded experimental verification/harness paths without planned expansion to Windows/Wasm LLVM targets or custom HTTP server frameworks. |
 
-El renombrado nativo cubre funciones de nivel superior dentro de `rootUri` o
-`workspaceFolders`, incluidos archivos cerrados e importaciones selectivas.
-Mantiene los alias explícitos, comprueba las referencias con el compilador y
-valida las ediciones en una copia de trabajo antes de devolverlas al editor.
-Las correcciones rápidas llevan la versión del documento y se ofrecen para
-la revisión del texto que produjo el diagnóstico.
+Native rename covers top-level functions inside `rootUri` or `workspaceFolders`, including closed files and selective imports, preserving explicit aliases, compiler-checking references, and validating edits in a staging copy before returning WorkspaceEdits. Quick fixes carry the target document version and apply only to the revision that produced the diagnostic.
 
 The CLI has POSIX and Windows adapters for cache locks, compiler processes, executable
 names and RSS telemetry. The Windows smoke job must pass on that host before support
