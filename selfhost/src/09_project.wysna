@@ -40,6 +40,10 @@ class ProjectDep {
     abs_root: str
     source_root_abs: str
     package_id: str
+    version: str
+    url: str
+    sha256: str
+    registry: str
 
     fn init(alias: str, rel_path: str, abs_root: str, source_root_abs: str, package_id: str) {
         this.alias = alias
@@ -47,6 +51,10 @@ class ProjectDep {
         this.abs_root = abs_root
         this.source_root_abs = source_root_abs
         this.package_id = package_id
+        this.version = ""
+        this.url = ""
+        this.sha256 = ""
+        this.registry = ""
     }
 }
 
@@ -162,6 +170,13 @@ fn proj_is_dir(p: str) -> bool {
     return proj_path_exists(p) and not proj_is_readable_file(p)
 }
 
+fn proj_str_starts_with(s: str, prefix: str) -> bool {
+    let ns = len(s)
+    let np = len(prefix)
+    if ns < np { return false }
+    return slice(s, 0, np) == prefix
+}
+
 fn proj_str_ends_with(s: str, suffix: str) -> bool {
     let ns = len(s)
     let nf = len(suffix)
@@ -256,6 +271,39 @@ fn proj_valid_semver(s: str) -> bool {
         }
     }
     return p == n
+}
+
+fn proj_valid_dep_hex64(s: str) -> bool {
+    if len(s) != 64 { return false }
+    for i in 0..64 {
+        let c = ord(s[i])
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return false }
+    }
+    return true
+}
+
+fn proj_valid_dep_url(s: str) -> bool {
+    let n = len(s)
+    let mut pref = 0
+    if n > 8 and slice(s, 0, 8) == "https://" { pref = 8 }
+    elif n > 7 and slice(s, 0, 7) == "http://" { pref = 7 }
+    elif n > 7 and slice(s, 0, 7) == "file://" { pref = 7 }
+    if pref == 0 { return false }
+    for i in 0..n {
+        let c = ord(s[i])
+        if c <= 32 or c == 127 { return false }
+    }
+    return true
+}
+
+fn proj_valid_dep_registry(s: str) -> bool {
+    let t = lsp_trim(s)
+    if t == "" { return false }
+    for i in 0..len(s) {
+        let c = ord(s[i])
+        if c < 32 or c == 127 { return false }
+    }
+    return true
 }
 
 fn proj_abs_from_cwd(raw_path: str) -> str {
@@ -609,6 +657,10 @@ fn proj_parse_inline_preopens(raw_val: str, root_canon: str, target_label: str) 
 }
 
 fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> ProjectManifest {
+    return proj_parse_manifest_at_with_host(abs_manifest_path, visit_stack, "")
+}
+
+fn proj_parse_manifest_at_with_host(abs_manifest_path: str, visit_stack: list[str], host_root: str) -> ProjectManifest {
     let norm_m = module_normalize(abs_manifest_path)
     let raw = read_file(norm_m) else err {
         let fail_m = ProjectManifest(norm_m, module_directory(norm_m))
@@ -622,6 +674,8 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
     } else { dir_with_slash }
     let canon_root = module_canonical_resolved(root_raw)
     let root = if canon_root != "" { canon_root } else { root_raw }
+    let canon_host = if host_root != "" { module_canonical_resolved(host_root) } else { "" }
+    let eff_host_in = if canon_host != "" { canon_host } else { host_root }
 
     for active in visit_stack {
         if active == root {
@@ -728,6 +782,7 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
                 m.seen_dep_aliases.append(alias)
                 let dks: list[str] = []
                 m.seen_dep_keys.append(dks)
+                m.deps.append(ProjectDep(alias, "", "", "", ""))
                 continue
             }
             return proj_fail(m, "W5002", "unknown or invalid table in manifest: " + line)
@@ -845,21 +900,34 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
                 return proj_fail(m, "W5002", "duplicate key in " + label + ": " + key)
             }
             m.seen_dep_keys[dep_idx].append(key)
-            if key != "path" { return proj_fail(m, "W5002", "unknown key in " + label + ": " + key) }
+            let d = m.deps[dep_idx]
             let sv = proj_parse_toml_string(val)
-            if sv[0] != "1" { return proj_fail(m, "W5002", label + ".path must be a non-empty string") }
-            let rel = proj_safe_rel_path(sv[1], label + ".path")
-            if rel[0] != "1" { return proj_fail(m, "W5002", rel[1]) }
-            let cont = proj_contained_existing(root, rel[1], label + ".path")
-            if cont[0] != "1" { return proj_fail(m, "W5002", cont[1]) }
-            if not proj_is_dir(cont[1]) { return proj_fail(m, "W5002", label + ".path must name a directory") }
-            let mut next_stack: list[str] = []
-            for s_item in visit_stack { next_stack.append(s_item) }
-            next_stack.append(root)
-            let dep_manifest = proj_parse_manifest_at(cont[1] + "/wysna.toml", next_stack)
-            if not dep_manifest.ok { return proj_fail(m, dep_manifest.err_code, dep_manifest.err_msg) }
-            let pkg_id = dep_manifest.name + "@" + dep_manifest.version
-            m.deps.append(ProjectDep(cur_sub, rel[1], cont[1], dep_manifest.source_root_abs, pkg_id))
+            if key == "path" {
+                if sv[0] != "1" or lsp_trim(sv[1]) == "" { return proj_fail(m, "W5002", label + ".path must be a non-empty string") }
+                d.rel_path = sv[1]
+            } elif key == "version" {
+                if sv[0] != "1" or not proj_valid_semver(sv[1]) {
+                    return proj_fail(m, "W5002", label + ".version must be an exact semantic version")
+                }
+                d.version = sv[1]
+            } elif key == "sha256" {
+                if sv[0] != "1" or not proj_valid_dep_hex64(sv[1]) {
+                    return proj_fail(m, "W5002", label + ".sha256 must be 64 lowercase hexadecimal digits")
+                }
+                d.sha256 = sv[1]
+            } elif key == "url" {
+                if sv[0] != "1" or not proj_valid_dep_url(sv[1]) {
+                    return proj_fail(m, "W5002", label + ".url must be an https://, http://, or file:// URL without whitespace")
+                }
+                d.url = sv[1]
+            } elif key == "registry" {
+                if sv[0] != "1" or not proj_valid_dep_registry(sv[1]) {
+                    return proj_fail(m, "W5002", label + ".registry must be a valid registry string")
+                }
+                d.registry = sv[1]
+            } else {
+                return proj_fail(m, "W5002", "unknown key in " + label + ": " + key)
+            }
             continue
         }
         if cur_sec == "architecture" {
@@ -908,8 +976,40 @@ fn proj_parse_manifest_at(abs_manifest_path: str, visit_stack: list[str]) -> Pro
 
     let architecture_error = proj_architecture_error(m.architecture)
     if architecture_error != "" { return proj_fail(m, "W5002", architecture_error) }
-    if len(m.deps) != len(m.seen_dep_aliases) {
-        return proj_fail(m, "W5002", "each dependency table requires path")
+    for d in m.deps {
+        let dlabel = "dependencies." + d.alias
+        if d.rel_path == "" {
+            if d.sha256 != "" {
+                d.rel_path = "vendor/" + d.sha256
+            } elif d.url != "" or d.version != "" {
+                return proj_fail(m, "W5002", dlabel + " is not installed; run 'wysna install'")
+            } else {
+                return proj_fail(m, "W5002", "each dependency table requires path or sha256/version/url")
+            }
+        }
+        let drel = proj_safe_rel_path(d.rel_path, dlabel + ".path")
+        if drel[0] != "1" { return proj_fail(m, "W5002", drel[1]) }
+        let eff_host = if eff_host_in != "" { eff_host_in } else { root }
+        let mut dcont = proj_contained_existing(root, drel[1], dlabel + ".path")
+        if dcont[0] != "1" and eff_host_in != "" and (drel[1] == "vendor" or proj_str_starts_with(drel[1], "vendor/")) {
+            dcont = proj_contained_existing(eff_host_in, drel[1], dlabel + ".path")
+        }
+        if dcont[0] != "1" {
+            if d.url != "" or d.version != "" or d.sha256 != "" {
+                return proj_fail(m, "W5002", dlabel + " is not installed at '" + drel[1] + "'; run 'wysna install'")
+            }
+            return proj_fail(m, "W5002", dcont[1])
+        }
+        if not proj_is_dir(dcont[1]) { return proj_fail(m, "W5002", dlabel + ".path must name a directory") }
+        let mut next_stack: list[str] = []
+        for s_item in visit_stack { next_stack.append(s_item) }
+        next_stack.append(root)
+        let dep_manifest = proj_parse_manifest_at_with_host(dcont[1] + "/wysna.toml", next_stack, eff_host)
+        if not dep_manifest.ok { return proj_fail(m, dep_manifest.err_code, dep_manifest.err_msg) }
+        d.rel_path = drel[1]
+        d.abs_root = dcont[1]
+        d.source_root_abs = dep_manifest.source_root_abs
+        d.package_id = dep_manifest.name + "@" + dep_manifest.version
     }
     if not m.has_manifest_version or m.manifest_version != 1 { return proj_fail(m, "W5002", "manifest_version must be exactly 1") }
     if not m.has_pkg_table { return proj_fail(m, "W5002", "package must be a table") }
@@ -1173,10 +1273,196 @@ fn proj_scaffold(args: list[str], json_mode_in: bool) -> unit {
     }
 }
 
-fn proj_write_lock(m: ProjectManifest, json_mode: bool) -> unit {
+fn proj_sanitize_pkg_name(raw: str) -> str {
+    let low = lsp_ascii_lower(raw)
+    let mut parts: list[str] = []
+    let mut prev_dash = false
+    for i in 0..len(low) {
+        let ch = low[i]
+        let c = ord(ch)
+        if (c >= 97 and c <= 122) or (c >= 48 and c <= 57) {
+            parts.append(ch)
+            prev_dash = false
+        } elif not prev_dash and len(parts) > 0 {
+            parts.append("-")
+            prev_dash = true
+        }
+    }
+    while len(parts) > 0 and parts[len(parts) - 1] == "-" {
+        let _last = parts.pop()
+    }
+    let mut cleaned = join_strings(parts, "")
+    if cleaned == "" { return "wysna-app" }
+    let c0 = ord(cleaned[0])
+    if c0 < 97 or c0 > 122 { cleaned = "app-" + cleaned }
+    if len(cleaned) > 63 { cleaned = slice(cleaned, 0, 63) }
+    while len(cleaned) > 0 and cleaned[len(cleaned) - 1] == "-" {
+        cleaned = slice(cleaned, 0, len(cleaned) - 1)
+    }
+    if not proj_valid_name(cleaned) { return "wysna-app" }
+    return cleaned
+}
+
+fn proj_cmd_init(args: list[str], json_mode_in: bool) -> unit {
+    let mut json_mode = json_mode_in
+    let mut name = ""
+    let mut is_lib = false
+    let mut i = 1
+    while i < len(args) {
+        let arg = args[i]
+        if arg == "--output-format=json-v1" {
+            json_mode = true
+        } elif arg == "--output-format" and i + 1 < len(args) and args[i + 1] == "json-v1" {
+            json_mode = true
+            i = i + 1
+        } elif arg == "--lib" {
+            is_lib = true
+        } elif arg == "--help" or arg == "-h" {
+            print("Usage: wysna init [NAME] [--lib] [--output-format=json-v1]")
+            return
+        } elif len(arg) > 0 and arg[0] != "-" and name == "" {
+            if not proj_valid_name(arg) {
+                proj_emit_error_and_exit("init", json_mode, "W5002", "package.name must start with a lowercase letter and contain only lowercase letters, digits, or hyphens")
+            }
+            name = arg
+        } else {
+            proj_emit_error_and_exit("init", json_mode, "W5002", "Usage: wysna init [NAME] [--lib] [--output-format=json-v1]")
+        }
+        i = i + 1
+    }
+
+    let in_place = name == ""
+    let mut root = ""
+    let mut created_root = false
+    if in_place {
+        let cwd = module_canonical(mcp_getcwd())
+        if cwd == "" {
+            proj_emit_error_and_exit("init", json_mode, "W5004", "cannot determine current working directory")
+        }
+        root = cwd
+        name = proj_sanitize_pkg_name(tool_basename(cwd))
+    } else {
+        root = proj_abs_from_cwd(name)
+        if proj_scaffold_fs(root, 2) != 0 {
+            let err_code = wysna_host_last_error()
+            if err_code == 17 or err_code == 183 or proj_path_exists(root) {
+                proj_emit_error_and_exit("init", json_mode, "W5002", "project destination already exists: '" + root + "'")
+            }
+            proj_emit_error_and_exit("init", json_mode, "W5004", "cannot create project directory '" + root + "'")
+        }
+        created_root = true
+    }
+
+    let mut target_paths: list[str] = []
+    let mut target_contents: list[str] = []
+    if is_lib {
+        let lib_src = "## Public library module for " + name + ".\n\npub fn version() -> str {\n    return \"0.1.0\"\n}\n\npub fn greet(target: str) -> str {\n    return \"Hello, \" + target + \"!\"\n}\n"
+        let main_src = "import \"lib\"\n\nfn main() -> unit {\n    print(lib.greet(\"Wysna\"))\n}\n"
+        let test_src = "import \"std/test\"\nimport \"lib\"\n\nfn main() -> unit {\n    test.expect_equal_text(lib.version(), \"0.1.0\", \"library version\")\n    test.expect_equal_text(lib.greet(\"world\"), \"Hello, world!\", \"library greet\")\n}\n"
+        let manifest = "manifest_version = 1\n\n[package]\nname = \"" + name + ("\"\nversion = \"0.1.0\"\nlanguage = \"" + tool_language_version() + "\"\n\n") +
+            ("[toolchain]\ncompiler = \"" + tool_compiler_version() + "\"\nstdlib = \"bundled\"\n\n[sources]\nroot = \"src\"\n\n") +
+            "[targets.app]\nentry = \"src/main.wysna\"\nprofile = \"native-cli\"\n\n" +
+            "[[tests]]\nname = \"lib\"\nentry = \"tests/lib_test.wysna\"\ntimeout_ms = 10000\n"
+        target_paths = [root + "/src/lib.wysna", root + "/src/main.wysna", root + "/tests/lib_test.wysna", root + "/wysna.toml"]
+        target_contents = [lib_src, main_src, test_src, manifest]
+    } else {
+        let main_src = "fn main() -> unit {\n    print(\"Hello, Wysna!\")\n}\n"
+        let test_src = "import \"std/test\"\n\nfn main() -> unit {\n    test.expect_equal_int(1 + 1, 2, \"addition\")\n}\n"
+        let manifest = "manifest_version = 1\n\n[package]\nname = \"" + name + ("\"\nversion = \"0.1.0\"\nlanguage = \"" + tool_language_version() + "\"\n\n") +
+            ("[toolchain]\ncompiler = \"" + tool_compiler_version() + "\"\nstdlib = \"bundled\"\n\n[sources]\nroot = \"src\"\n\n") +
+            "[targets.app]\nentry = \"src/main.wysna\"\nprofile = \"native-cli\"\n\n" +
+            "[[tests]]\nname = \"example\"\nentry = \"tests/example.wysna\"\ntimeout_ms = 10000\n"
+        target_paths = [root + "/src/main.wysna", root + "/tests/example.wysna", root + "/wysna.toml"]
+        target_contents = [main_src, test_src, manifest]
+    }
+
+    if not proj_path_exists(root + "/.gitignore") {
+        target_paths.append(root + "/.gitignore")
+        target_contents.append("build/\n.wysna_cache/\nvendor/\n")
+    }
+
+    if in_place {
+        for p in target_paths {
+            if proj_path_exists(p) {
+                proj_emit_error_and_exit("init", json_mode, "W5002", "refusing to overwrite existing project file: '" + p + "'")
+            }
+        }
+    }
+
+    let mut created_dirs: list[str] = []
+    if created_root { created_dirs.append(root) }
+    let mut failed = ""
+    for dir in [root + "/src", root + "/tests"] {
+        if not proj_path_exists(dir) {
+            if proj_scaffold_fs(dir, 2) != 0 { failed = dir break }
+            created_dirs.append(dir)
+        }
+    }
+    let mut created_files: list[str] = []
+    if failed == "" {
+        for j in 0..len(target_paths) {
+            let result = proj_scaffold_write(target_paths[j], target_contents[j])
+            if result[0] { created_files.append(target_paths[j]) }
+            if not result[1] { failed = target_paths[j] break }
+        }
+    }
+    if failed != "" {
+        for file in created_files {
+            let _removed = proj_scaffold_fs(file, 3)
+        }
+        while len(created_dirs) > 0 {
+            let dir = created_dirs.pop()
+            let _removed = proj_scaffold_fs(dir, 3)
+        }
+        proj_emit_error_and_exit("init", json_mode, "W5004", "cannot initialize project path '" + failed + "'")
+    }
+    if json_mode {
+        let mut artifacts: list[str] = []
+        for idx in 0..len(target_paths) {
+            let path = target_paths[idx]
+            let content = target_contents[idx]
+            artifacts.append("{\"kind\":\"project-source\",\"media_type\":\"text/plain\",\"path\":" + diag_json_quote(path) +
+                ",\"size_bytes\":" + str(len(bytes(content))) + ",\"sha256\":" + diag_json_quote(diag_sha256_hex(content)) + "}")
+        }
+        diag_write_output(proj_check_envelope_json("project.init", "ok", 0, "[]", "null", "[" + join_strings(artifacts, ",") + "]"))
+    } else {
+        print("[OK] Initialized Wysna " + (if is_lib { "library" } else { "project" }) + ": " + root)
+    }
+}
+
+fn proj_collect_all_deps(m: ProjectManifest) -> list[ProjectDep] {
+    let mut out: list[ProjectDep] = []
+    let mut seen_aliases: list[str] = []
+    let mut visited_roots: list[str] = [m.root]
+    let mut queue: list[ProjectDep] = []
+    for d in m.deps {
+        queue.append(d)
+    }
+    let mut qi = 0
+    while qi < len(queue) {
+        let cur = queue[qi]
+        qi = qi + 1
+        if not tool_str_contains(seen_aliases, cur.alias) {
+            seen_aliases.append(cur.alias)
+            out.append(cur)
+        }
+        if cur.abs_root != "" and not tool_str_contains(visited_roots, cur.abs_root) {
+            visited_roots.append(cur.abs_root)
+            let sub = proj_parse_manifest_at_with_host(cur.abs_root + "/wysna.toml", [], m.root)
+            if sub.ok {
+                for sd in sub.deps {
+                    queue.append(sd)
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn proj_write_lock_quiet(m: ProjectManifest, command: str, json_mode: bool) -> str {
     let path = m.root + "/wysna.lock"
     let use_time = str(unix_time())
-    let content = proj_lock_json(m, "lock", json_mode)
+    let content = proj_lock_json(m, command, json_mode)
     let mut temp_path = ""
     for i in 0..32 {
         let candidate = m.root + "/.wysna-lock-" + use_time + "-" + str(i) + ".tmp"
@@ -1190,7 +1476,7 @@ fn proj_write_lock(m: ProjectManifest, json_mode: bool) -> unit {
         break
     }
     if temp_path == "" {
-        proj_emit_error_and_exit("lock", json_mode, "W5004", "cannot write temporary lock beside '" + path + "'")
+        proj_emit_error_and_exit(command, json_mode, "W5004", "cannot write temporary lock beside '" + path + "'")
     }
     let staging = tool_buf_from_str(temp_path)
     let to = tool_buf_from_str(path)
@@ -1199,8 +1485,13 @@ fn proj_write_lock(m: ProjectManifest, json_mode: bool) -> unit {
     wysna_host_close(to)
     if status != 0 {
         let _removed = proj_scaffold_fs(temp_path, 3)
-        proj_emit_error_and_exit("lock", json_mode, "W5004", "cannot publish '" + path + "'")
+        proj_emit_error_and_exit(command, json_mode, "W5004", "cannot publish '" + path + "'")
     }
+    return path
+}
+
+fn proj_write_lock(m: ProjectManifest, json_mode: bool) -> unit {
+    let path = proj_write_lock_quiet(m, "lock", json_mode)
     if json_mode {
         let artifact = "[{\"kind\":\"lockfile\",\"media_type\":\"application/json\",\"path\":" + diag_json_quote(path) + "}]"
         diag_write_output(proj_check_envelope_json("project.lock", "ok", 0, "[]", "null", artifact))
@@ -1349,9 +1640,10 @@ fn tool_handle_project(args: list[str], json_mode_in: bool) -> unit {
     }
     if frozen { proj_verify_lock(m, subcmd, json_mode) }
 
+    let all_deps = proj_collect_all_deps(m)
     let mut dep_aliases: list[str] = []
     let mut dep_roots: list[str] = []
-    for d in m.deps {
+    for d in all_deps {
         dep_aliases.append(d.alias)
         dep_roots.append(d.source_root_abs)
     }
@@ -1387,7 +1679,7 @@ fn tool_handle_project(args: list[str], json_mode_in: bool) -> unit {
     lines.append("NAME=" + proj_plan_encode(m.name))
     lines.append("ROOT=" + proj_plan_encode(m.root))
     lines.append("SRC_ROOT=" + proj_plan_encode(m.source_root_abs))
-    for d in m.deps {
+    for d in all_deps {
         lines.append("DEP=" + proj_plan_encode(d.alias) + "\t" + proj_plan_encode(d.source_root_abs))
     }
 

@@ -57,7 +57,7 @@ def test_per_unit_emission_is_bounded_and_selectively_cached(dev_sdk):
     emitter, _ = _find_or_build_emitter(rebuild=False)
     unit_limits = {
         "mcp": (2500, 2048),      # max LOC, max emitted C KiB (vs ~19.8k LOC / ~13 MiB monolith)
-        "project": (4200, 3072),
+        "project": (5800, 3072),  # includes npm-style package manager & registry workflows; C budget unchanged
     }
     architecture_manifest = ROOT / "selfhost/src/09_project_architecture_manifest.wysna"
     architecture_lines = len(architecture_manifest.read_text(encoding="utf-8").splitlines())
