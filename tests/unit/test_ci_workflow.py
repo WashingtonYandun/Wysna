@@ -194,6 +194,8 @@ def test_ci_workflow_contracts():
         assert (result.returncode == 0) == all(status == 'success' for status in results), (results, result)
 
     from common.Version import WYSNA_VERSION
+    auto_tag = (ROOT / '.github/workflows/auto-tag-release.yml').read_text(encoding='utf-8')
+    assert "workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'" in auto_tag
     publish_release = (ROOT / '.github/workflows/publish-release.yml').read_text(encoding='utf-8')
     assert '- "v*.*.*"' in publish_release
     assert "if: github.ref_name != 'v0.5.0'" in publish_release
@@ -203,6 +205,15 @@ def test_ci_workflow_contracts():
     assert 'tools/package_vscode.py' in publish_release
     assert 'tools/generate_package_managers.py' in publish_release
     assert '--verify-tag' in publish_release
+    assert 'recovery_ci_run_id:' in publish_release
+    assert '.event == "push" and .head_branch == "main"' in publish_release
+    assert '.event == "workflow_dispatch"' in publish_release
+    assert '.head_branch == $tag and .status == "completed" and .conclusion == "success"' in publish_release
+    assert '.profile == "release" and .provenance.sha == $sha and .source_unchanged == true' in publish_release
+    assert 'ubuntu-latest-clang ubuntu-latest-gcc macos-latest-clang' in publish_release
+    assert publish_release.index('Require complete release conformance for recovery') < publish_release.index(
+        'Download the accepted Windows installer artifacts'
+    )
     release_notes = ROOT / f'docs/release-notes/v{WYSNA_VERSION}.md'
     assert release_notes.is_file(), f'Missing release notes template for {WYSNA_VERSION}: {release_notes}'
     notes_text = release_notes.read_text(encoding='utf-8')
