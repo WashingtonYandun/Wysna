@@ -112,7 +112,7 @@ static inline WVal wysna_int_borrow_finish(WIntBox* stack_box, int64_t x) {
 
 static inline WVal wysna_float(double x) {
     WVal v;
-    if (isnan(x)) {
+    if (W_UNLIKELY(isnan(x))) {
         v.bits = WVAL_CANON_NAN_ENC;
         return v;
     }
@@ -150,7 +150,7 @@ static inline int64_t wysna_as_int(WVal v) {
 }
 
 static inline double wysna_as_float(WVal v) {
-    if (!wysna_is_double(v)) return 0.0;
+    if (W_UNLIKELY(!wysna_is_double(v))) return 0.0;
     uint64_t raw = v.bits - WVAL_DOUBLE_OFFSET;
     double d = 0.0;
     memcpy(&d, &raw, sizeof(d));
@@ -553,7 +553,19 @@ WYSNA_RT_FN WVal wysna_enum(const char* enum_name, const char* variant) {
     return wysna_make_hi_ptr(WVAL_HI_ENUM, en);
 }
 
+static inline bool wysna_option_some_can_unbox(WVal payload) {
+    if (payload.bits <= WVAL_NONE_BITS) return false;
+    uint32_t hi = wysna_hi(payload);
+    return hi != WVAL_HI_ENUM && hi != WVAL_HI_OK && hi != WVAL_HI_ERR;
+}
+
 WYSNA_RT_FN WVal wysna_enum_payload(const char* enum_name, const char* variant, WVal payload) {
+    if (enum_name && enum_name[0] == 'O' &&
+        (strcmp(enum_name, "Option") == 0 || wysna_builtin_name(enum_name, "Option")) &&
+        variant && variant[0] == 'S' && strcmp(variant, "Some") == 0 &&
+        wysna_option_some_can_unbox(payload)) {
+        return payload;
+    }
     if (enum_name && enum_name[0] == 'R' && wysna_builtin_name(enum_name, "Result")) {
         if (variant && variant[0] == 'O' && strcmp(variant, "Ok") == 0) return wysna_ok(payload);
         if (variant && variant[0] == 'E' && strcmp(variant, "Err") == 0) return wysna_err(payload);

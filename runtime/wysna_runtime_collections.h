@@ -41,25 +41,27 @@ WYSNA_RT_FN WVal wysna_make_list(int32_t count, const WVal* elems) {
     b->len = count;
     b->scalar_only = true;
     b->flags = flags;
-    if (count == 0) {
-        b->cap = 0;
-        b->data = NULL;
-        wysna_mem_on_alloc();
-        return wysna_make_hi_ptr(WVAL_HI_LIST, b);
+    if (count <= WYSNA_LIST_INLINE_CAP) {
+        b->cap = WYSNA_LIST_INLINE_CAP;
+        b->data = b->inline_data;
+    } else {
+        b->cap = count;
+        b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * (size_t)b->cap);
     }
-    b->cap = count > 4 ? count : 4;
-    b->data = (WVal*)wysna_alloc_safe(sizeof(WVal) * b->cap);
     wysna_mem_on_alloc();
     for (int32_t i = 0; i < count; i++) {
-        WTag t = wysna_tag(elems[i]);
-        if (t != W_INT && t != W_FLOAT && t != W_BOOL) {
-            b->scalar_only = false;
-        } else if (t == W_INT && wysna_hi(elems[i]) == WVAL_HI_EXT) {
+        WVal elem = elems[i];
+        if (W_UNLIKELY(!(wysna_hi(elem) == WVAL_HI_INT || wysna_is_double(elem) ||
+                         elem.bits == WVAL_TRUE_BITS || elem.bits == WVAL_FALSE_BITS))) {
             b->scalar_only = false;
         }
-        b->data[i] = wysna_clone(elems[i]);
+        b->data[i] = wysna_is_immediate(elem) ? elem : wysna_clone_heap(elem);
     }
     return wysna_make_hi_ptr(WVAL_HI_LIST, b);
+}
+
+WYSNA_RT_FN WVal wysna_make_list_slow(int32_t count, const WVal* elems) {
+    return wysna_make_list(count, elems);
 }
 
 static inline WListBuf* wysna_new_byte_buffer(int32_t count) {
