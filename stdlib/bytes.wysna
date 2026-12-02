@@ -1,29 +1,85 @@
 pub struct Utf8Error { offset: int }
 pub fn encode(text: str) -> list[int] { return bytes(text) }
-pub fn decode(data: list[int]) -> str ! Utf8Error {
+
+pub fn byte_len(text: str) -> int {
+    return len(bytes(text))
+}
+
+pub fn byte_at(text: str, index: int) -> int {
+    let raw = bytes(text)
+    return raw[index]
+}
+
+fn _utf8_error_offset(data: list[int]) -> int {
+    let n = len(data)
+    let mut index = 0
+    while index < n {
+        let first = data[index]
+        let mut count = 1
+        let mut codepoint = first
+        let mut minimum = 0
+        if first < 0 or first > 244 { return index }
+        if first >= 240 { count = 4 codepoint = first - 240 minimum = 65536 }
+        elif first >= 224 { count = 3 codepoint = first - 224 minimum = 2048 }
+        elif first >= 194 { count = 2 codepoint = first - 192 minimum = 128 }
+        elif first >= 128 { return index }
+        if index + count > n { return index }
+        for offset in 1..count {
+            let next = data[index + offset]
+            if next < 128 or next > 191 { return index + offset }
+            codepoint = codepoint * 64 + next - 128
+        }
+        if codepoint < minimum or codepoint > 1114111 or (codepoint >= 55296 and codepoint <= 57343) {
+            return index
+        }
+        index = index + count
+    }
+    return -1
+}
+
+fn _utf8_from_valid_bytes(data: list[int]) -> str {
     let mut parts: list[str] = []
     let mut index = 0
     while index < len(data) {
         let first = data[index]
         let mut count = 1
         let mut codepoint = first
-        let mut minimum = 0
-        if first < 0 or first > 244 { return Err(Utf8Error { offset: index }) }
-        if first >= 240 { count = 4 codepoint = first - 240 minimum = 65536 }
-        elif first >= 224 { count = 3 codepoint = first - 224 minimum = 2048 }
-        elif first >= 194 { count = 2 codepoint = first - 192 minimum = 128 }
-        elif first >= 128 { return Err(Utf8Error { offset: index }) }
-        if index + count > len(data) { return Err(Utf8Error { offset: index }) }
+        if first >= 240 { count = 4 codepoint = first - 240 }
+        elif first >= 224 { count = 3 codepoint = first - 224 }
+        elif first >= 194 { count = 2 codepoint = first - 192 }
         for offset in 1..count {
             let next = data[index + offset]
-            if next < 128 or next > 191 { return Err(Utf8Error { offset: index + offset }) }
             codepoint = codepoint * 64 + next - 128
-        }
-        if codepoint < minimum or codepoint > 1114111 or (codepoint >= 55296 and codepoint <= 57343) {
-            return Err(Utf8Error { offset: index })
         }
         parts.append(chr(codepoint))
         index = index + count
     }
     return join_strings(parts, "")
+}
+
+pub fn decode(data: list[int]) -> str ! Utf8Error {
+    let err_off = _utf8_error_offset(data)
+    if err_off >= 0 {
+        return Err(Utf8Error { offset: err_off })
+    }
+    return _utf8_from_valid_bytes(data)
+}
+
+pub fn from_bytes(data: list[int]) -> str ! Utf8Error {
+    return decode(data)
+}
+
+pub fn slice_bytes(text: str, start: int, end: int) -> str {
+    let raw = bytes(text)
+    let total = len(raw)
+    let st = if start < 0 { 0 } elif start > total { total } else { start }
+    let en = if end < 0 { 0 } elif end > total { total } else { end }
+    if en <= st {
+        return ""
+    }
+    let chunk = slice(raw, st, en)
+    return decode(chunk) else err {
+        exit(2)
+        return ""
+    }
 }

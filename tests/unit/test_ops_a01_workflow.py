@@ -1,4 +1,4 @@
-"""OPS-A01: End-to-end wysofia-ops integration with pinned offline packages, frozen tests, and write-failure recovery."""
+"""OPS-A01: End-to-end audit-ops integration with pinned offline packages, frozen tests, and write-failure recovery."""
 import hashlib
 import json
 import os
@@ -43,7 +43,7 @@ def _run(driver: Path, cwd: Path, *args: str) -> subprocess.CompletedProcess[str
 
 
 def test_ops_a01_wysofia_ops_with_pinned_package_frozen_tests_and_write_recovery(native_driver, tmp_path):
-    """Exercise wysofia-ops end-to-end from Native SDK: PKG-A01 pin/restore + frozen TEST-A01 + ingest recovery."""
+    """Exercise audit-ops end-to-end from Native SDK: PKG-A01 pin/restore + frozen TEST-A01 + ingest recovery."""
     # 1. Create and pack a pinned offline policy dependency package (`ops-policy`)
     dep_root = tmp_path / "ops-policy"
     (dep_root / "src").mkdir(parents=True)
@@ -66,9 +66,9 @@ def test_ops_a01_wysofia_ops_with_pinned_package_frozen_tests_and_write_recovery
     pack_payload = json.loads(pack_res.stdout)
     digest = pack_payload["result"]["archive_sha256"]
 
-    # 2. Copy examples/wysofia-ops, pin `policy` via PKG-A01, wire a test using `policy`, and lock
-    ops_dir = tmp_path / "wysofia-ops"
-    shutil.copytree(ROOT / "examples/wysofia-ops", ops_dir)
+    # 2. Copy examples/audit-ops, pin `policy` via PKG-A01, wire a test using `policy`, and lock
+    ops_dir = tmp_path / "audit-ops"
+    shutil.copytree(ROOT / "examples/audit-ops", ops_dir)
     manifest = ops_dir / "wysna.toml"
     cache = tmp_path / "offline-cache"
     manifest_sha = hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -80,7 +80,7 @@ def test_ops_a01_wysofia_ops_with_pinned_package_frozen_tests_and_write_recovery
     )
     assert add_res.returncode == 0, add_res.stdout + add_res.stderr
 
-    # Add a project test exercising both wysofia-ops audit + pinned `policy` dependency
+    # Add a project test exercising both audit-ops audit + pinned `policy` dependency
     (ops_dir / "tests/test_policy_pin.wysna").write_text(
         'import "audit.wysna" as audit\n'
         'import "pkg/policy/rules" as policy\n'

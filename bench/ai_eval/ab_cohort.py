@@ -21,7 +21,13 @@ if __name__ == "__main__" and (__package__ is None or __package__ == ""):
 
 from bench.ai_eval.harness import EvaluationHarness, SYSTEM_PROMPT
 from bench.ai_eval.models import SCHEMA_VERSION, Task, TaskEvaluationResult, TaskTestCase
-from bench.ai_eval.providers import GeminiProvider, LlmProvider, MockProvider, OpenAICompatibleProvider
+from bench.ai_eval.providers import (
+    AnthropicProvider,
+    GeminiProvider,
+    LlmProvider,
+    MockProvider,
+    OpenAICompatibleProvider,
+)
 from bench.ai_eval.checkpoint import COHORT_CHECKPOINT_SCHEMA, load_rows, save_rows, run_config
 
 TASK_FAMILIES = ("authoring", "syntax_type_repair", "refactor", "add_capability", "diagnosis")
@@ -946,6 +952,7 @@ def run_ab_cohort(
     provider_factory: Callable[[str], LlmProvider],
     *,
     repo_root: str,
+    compiler_cmd: Optional[List[str]] = None,
     repetitions: int = 3,
     max_repair_cycles: int = 3,
     model_name: str = "mock-deterministic",
@@ -990,7 +997,8 @@ def run_ab_cohort(
                 if run_index <= completed_count:
                     continue
                 harness = ConditionHarness(
-                    condition, repo_root=repo_root, max_repair_cycles=max_repair_cycles, interactive=interactive,
+                    condition, repo_root=repo_root, compiler_cmd=compiler_cmd,
+                    max_repair_cycles=max_repair_cycles, interactive=interactive,
                     required_import_style=dict(cohort_item.condition_import_styles).get(condition),
                 )
                 provider = provider_factory(condition)
@@ -1083,7 +1091,7 @@ def run_ab_cohort(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Wysna Hito 2 Paired A/B Agent-First Cohort Runner")
-    parser.add_argument("--provider", choices=["mock", "gemini", "openai"], default="mock")
+    parser.add_argument("--provider", choices=["mock", "gemini", "anthropic", "openai"], default="mock")
     parser.add_argument("--model", type=str, default=None)
     parser.add_argument("--base-url", type=str, default="http://localhost:1234/v1")
     parser.add_argument("--api-key", type=str, default=None)
@@ -1093,7 +1101,17 @@ def main() -> int:
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--interactive-tools", action="store_true")
     parser.add_argument("--suite", choices=["default", "import-style", "agent-first-v1", "all"], default="default")
+    parser.add_argument("--wysna-bin", type=str, default=None,
+                        help="Path to a native wysna SDK binary to evaluate instead of Python Seed main.py")
     args = parser.parse_args()
+    compiler_cmd = None
+    resolved_bin = None
+    if args.wysna_bin:
+        bin_path = Path(args.wysna_bin).resolve()
+        if not bin_path.is_file():
+            parser.error(f"--wysna-bin not found: {args.wysna_bin}")
+        resolved_bin = str(bin_path)
+        compiler_cmd = [resolved_bin]
     if args.repetitions < 1 or args.max_repair_cycles < 0:
         parser.error("repetitions must be positive and repair cycles non-negative")
     if args.checkpoint and args.output and args.checkpoint.resolve() == Path(args.output).resolve():
@@ -1115,24 +1133,32 @@ def main() -> int:
     elif args.provider == "gemini":
         model_name = args.model or "gemini-flash-lite-latest"
         factory = lambda _cond: GeminiProvider(api_key=args.api_key, model=model_name)
+    elif args.provider == "anthropic":
+        model_name = args.model or "claude-haiku-5-5"
+        factory = lambda _cond: AnthropicProvider(api_key=args.api_key, model=model_name)
     else:
         model_name = args.model or "local-model"
         factory = lambda _cond: OpenAICompatibleProvider(base_url=args.base_url, api_key=args.api_key, model=model_name)
 
+    params = {"suite": args.suite, "repetitions": args.repetitions,
+              "max_repair_cycles": args.max_repair_cycles, "interactive": args.interactive_tools,
+              "temperature": None if args.provider == "anthropic" else 0.2,
+              "max_tokens": 8192 if args.provider == "openai" else 4096,
+              "oracle_revision": 3}
+    if resolved_bin:
+        params["wysna_bin"] = resolved_bin
     config = run_config(
         Path(repo_root), provider=args.provider, model=model_name, base_url=args.base_url,
         corpus=[{"task": item.task.to_dict(), "condition_instructions": item.condition_instructions,
                  "condition_import_styles": item.condition_import_styles} for item in tasks],
-        parameters={"suite": args.suite, "repetitions": args.repetitions,
-                    "max_repair_cycles": args.max_repair_cycles, "interactive": args.interactive_tools,
-                    "temperature": 0.2, "max_tokens": 8192 if args.provider == "openai" else 4096,
-                    "oracle_revision": 3},
+        parameters=params,
         output_paths=(args.checkpoint, args.output),
     )
     report = run_ab_cohort(
         tasks,
         factory,
         repo_root=repo_root,
+        compiler_cmd=compiler_cmd,
         repetitions=args.repetitions,
         max_repair_cycles=args.max_repair_cycles,
         model_name=model_name,

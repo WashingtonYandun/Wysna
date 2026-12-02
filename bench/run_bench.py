@@ -57,7 +57,7 @@ EXTENDED_BENCHMARK_ORDER: List[str] = [
 
 def run_extended_benchmarks(repo_root: str, selfhost_bin: str) -> Dict[str, object]:
     """Run sustained memory pressure, hash cache, and WVal64 cache-density benchmarks."""
-    bench_dir = os.path.join(repo_root, "bench")
+    bench_dir = os.path.join(repo_root, "bench", "micro")
     results: Dict[str, object] = {"programs": [], "wval64": None}
     cc = os.environ.get("CC", "cc")
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -100,7 +100,8 @@ def run_extended_benchmarks(repo_root: str, selfhost_bin: str) -> Dict[str, obje
 
 
 def run_benchmark_suite(repo_root: str, selfhost_bin: str, update_baseline: bool = False) -> bool:
-    bench_dir = os.path.join(repo_root, "bench")
+    bench_root = os.path.join(repo_root, "bench")
+    bench_dir = os.path.join(bench_root, "micro")
     rows: List[Dict[str, object]] = []
 
     print("=========================================================================================================")
@@ -233,7 +234,7 @@ def run_benchmark_suite(repo_root: str, selfhost_bin: str, update_baseline: bool
     print("=========================================================================================================")
 
     if update_baseline:
-        baseline_path = os.path.join(bench_dir, "BASELINE.md")
+        baseline_path = os.path.join(bench_root, "BASELINE.md")
         lines: List[str] = [
             "# Wysna Performance Baseline",
             "",

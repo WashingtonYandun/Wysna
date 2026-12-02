@@ -1,0 +1,11 @@
+true
+false
+abc123@3:9
+["1", "10", "2", "250", "3", "7"]
+baz and foo
+a-b-c
+["one", "two", "three", "four"]
+a\+b\.\(c\)\?
+false
+true
+character class range out of order

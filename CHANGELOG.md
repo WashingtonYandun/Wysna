@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.2.0 — 2026-12-02
+
+### Features
+- feat(wasm): Native SDK zero-Emscripten --target=web ESM/TS emitter and precompiled WASI runtime (#221)
+- feat(ai-eval): add Anthropic Messages API provider and CLI wiring (#229)
+- feat(fix,driver,checker): add W2004 Err autofix, u8 hints, multi-file run-cache, and Seed parity (#230)
+- feat(packages,skills): npm-style package manager workflows and cross-agent skills (#246)
+- feat(windows): overhaul Windows native installer and prune Zig SDK bundle (#245)
+- feat: add safety_facts, check capability policies, audit-ops showcase, and VS Code sync (#242)
+- perf: Wave 4 hot-path, slab pool, math inline, and borrowed-call clone elision optimizations (#241)
+- perf(runtime,stdlib): zero-copy std/bytes primitives, byte-scanning loops, and inline RC fast path (Wave 3) (#239)
+- perf: elide class field clone/release, add lazy WeakControl, slab allocators, and -O3 release (#238)
+- bench: extensive 8-language cross-language suite (C, ZeroLang, AWFY/CLBG/LangArena) (#237)
+- feat(stdlib): complete Phase A standard library expansion (P1, P2, and P3) (#236)
+- feat(patch,mcp,agent): surgical in-symbol patching (--old/--new and symbol hunks) (#235)
+- feat(bench): add ZeroLang v0.3.4 across cross_language, token_audit, AI eval, and docs (#234)
+- feat(bench): add deterministic agent_scale benchmark scaffold, oracles, tool harness, and decision gates (#233)
+- feat(packaging,diagnostics,ai-eval,docs): improve -O2 chunking, W2006/W1001 diagnostics+fix, std/json prompt, and benchmarks docs (#231)
+- feat(ai-eval): native SDK support (--wysna-bin), json-v1 byte-span line resolution, and Block 1 diagnostic classification (#228)
+- feat(cli,diagnostics,runtime): native run cache, CLI ergonomics, human help hints, and contextual panics (#226)
+- feat(release): publish VS Code VSIX and Winget/Homebrew manifests in release workflow (#222)
+- feat(dist): manual GitFlow prepare-release trigger and deterministic VS Code .vsix packager (#220)
+
+### Fixes & Performance
+- perf(runtime,codegen): Wave 5 runtime and MIR C99 optimizations (#244)
+- fix(ai-eval): normalize single-file entrypoint names and add per-turn prompt token attribution (#232)
+- perf(sdk,mir,runtime): parallel -O2 compiler TUs and unboxed dict[int, T] reads (#227)
+- perf(runtime): 5-byte SwissTable dict tags, Winget/Homebrew generators & doc hygiene (#218)
+
+### Maintenance & Documentation
+- docs(repo): standardize remaining documentation, release notes, benchmarks, and agent skills to English (#247)
+- docs(tools): index tools scripts and document safety_facts and check capability policies (#243)
+- chore(repo): Phase 1 layout cleanup, neutral audit-ops example, and unified v1.1 docs (#240)
+- docs: document v1.1.0 language limits, loop/range bounds, and runtime quotas (#225)
+- chore: sync main v1.1.0 back into develop [skip ci] (#224)
+- docs: reposition Wysna as general-purpose v1.0.0 language, update root docs, and unify manual (#219)
+
 ## 1.1.0 — 2026-11-27
 
 ### Features
@@ -47,21 +84,21 @@
 
 ## 0.9.0 — 2026-11-22
 
-### Arquitectura híbrida y tooling nativo
+### Hybrid architecture and native tooling
 
-- Mantiene cuatro motores como oráculo del lenguaje hasta v1.0 y delega `project`, `packages`, `mcp`, `lsp` y `schema` a Selfhost. `packages` es exclusivamente nativo; los proyectos WASI/Browser conservan Seed.
-- Añade build dev incremental por unidad con caché SHA-256, fuzzing diferencial multiarchivo, sandbox nativo `W5006` y lints nativos `W6001`/`W6002`.
-- Añade paquetes USTAR v1 fijados por SHA-256, restauración offline, 19 regresiones de seguridad y el flujo `OPS-A01`; el SDK instalado comprueba restauración y ejecución con lock congelado.
+- Keeps four engines as the language oracle until v1.0 and delegates `project`, `packages`, `mcp`, `lsp`, and `schema` to Selfhost. `packages` is exclusively native; WASI/Browser projects keep using Seed.
+- Adds per-unit incremental dev builds with a SHA-256 cache, multi-file differential fuzzing, `W5006` native sandbox enforcement, and `W6001`/`W6002` native lints.
+- Adds SHA-256-pinned USTAR v1 packages, offline restore, 19 security regressions, and the `OPS-A01` workflow; the installed SDK verifies restore and execution against a frozen lockfile.
 
-### Cambios del lenguaje que requieren migración
+### Language changes requiring migration
 
-- Retira `new Class(...)`, el opcional vacío `none` y los comodines `* =>`/`else =>`: usar `Class(...)`, `None` y `_ =>`. Los patrones de tupla requieren paréntesis.
-- Formaliza capturas de closures como snapshots inmutables con diagnóstico accionable `W3001` al intentar mutarlas.
-- Añade patrones alternativos `|`, rangos Int64 `..`/`..=`, patrones de struct anidados y advertencia de ramas inalcanzables `W6003`.
-- Añade `@deprecated("mensaje")` y `@must_use` en funciones superiores, con advertencias `W6004`/`W6005` en CLI JSON y LSP. Los esquemas `struct` permiten anotaciones propias como metadatos tipados, sin ejecutar código durante la compilación.
-- Expone los atributos en `api`, `inspect` y `schema`; W2003 informa familias pendientes de patrones como datos JSON. Corrige calificación de patrones genéricos y bindings de patrones que ocultan globals.
-- Centraliza versión, comandos y guías de agentes; aísla diagnósticos por hilo y elimina intrínsecos basados en números de línea.
-- Rechazo explícito de locks obsoletos y regeneración controlada de `wysna.lock`.
+- Retires `new Class(...)`, empty optional `none`, and wildcards `* =>`/`else =>`: use `Class(...)`, `None`, and `_ =>`. Tuple patterns require parentheses.
+- Formalizes closure captures as immutable snapshots with actionable `W3001` diagnostics when attempting to mutate them.
+- Adds `|` alternation patterns, `..`/`..=` `Int64` range patterns, nested struct patterns, and `W6003` unreachable-branch warnings.
+- Adds `@deprecated("message")` and `@must_use` on top-level functions, emitting `W6004`/`W6005` warnings in JSON CLI and LSP diagnostics. `struct` declarations support custom annotations as typed metadata without compile-time code execution.
+- Exposes attributes in `api`, `inspect`, and `schema`; `W2003` reports uncovered pattern families as structured JSON data. Fixes generic pattern qualification and pattern bindings shadowing globals.
+- Centralizes version, command, and agent guidance; isolates per-thread diagnostics and removes line-number-based intrinsics.
+- Explicitly rejects stale lockfiles and supports controlled regeneration of `wysna.lock`.
 
 ## 0.8.0 — 2026-11-20
 

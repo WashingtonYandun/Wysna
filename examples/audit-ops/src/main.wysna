@@ -1,0 +1,31 @@
+import "audit.wysna" as audit
+
+fn demo_payload() -> str {
+    return """
+[
+    {"service":"api-gateway","status_code":200,"latency_ms":85,"token_cost":420},
+    {"service":"rate-limiter","status_code":429,"latency_ms":520,"token_cost":180},
+    {"service":"worker-node","status_code":503,"latency_ms":1800,"token_cost":900},
+    {"service":"billing-sync","status_code":201,"latency_ms":110,"token_cost":150}
+]
+"""
+}
+
+fn main() -> int {
+    let cli = args()
+    let raw = if len(cli) > 1 and cli[1] != "--demo" {
+        read_file(cli[1]) else err {
+            eprint(f"audit-ops: cannot read input file '{cli[1]}': {err.message}")
+            return 2
+        }
+    } else {
+        demo_payload()
+    }
+    let events = audit.parse_events_json(raw) else err {
+        eprint(f"audit-ops: invalid audit batch: {err.reason}")
+        exit(1)
+    }
+    let summary = audit.evaluate_batch(events)
+    print(audit.render_summary_json(summary))
+    return 0
+}

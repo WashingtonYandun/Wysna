@@ -1,0 +1,37 @@
+import "std/math" as math
+import "std/parse" as parse
+
+fn main() {
+    let argv = args()
+    let mut n = 128
+    if len(argv) > 1 {
+        n = parse.parse_int(argv[1]) else err { 128 }
+    }
+    let nn = n * n
+    let mut a: list[float] = []
+    let mut b: list[float] = []
+    let mut c: list[float] = []
+    for i in 0..n {
+        for j in 0..n {
+            a.append(float((i * 31 + j * 17) % 100) / 100.0)
+            b.append(float((i * 13 + j * 29) % 100) / 100.0)
+            c.append(0.0)
+        }
+    }
+    for i in 0..n {
+        let row = i * n
+        for k in 0..n {
+            let aik = a[row + k]
+            let krow = k * n
+            for j in 0..n {
+                c[row + j] = c[row + j] + aik * b[krow + j]
+            }
+        }
+    }
+    let mut trace = 0.0
+    let mut total = 0.0
+    for i in 0..n { trace = trace + c[i * n + i] }
+    for i in 0..nn { total = total + c[i] }
+    print(int(math.round(trace * 1000.0)), int(math.round(total * 10.0)))
+}
+main()

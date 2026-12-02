@@ -37,7 +37,7 @@ All contributors and participants are expected to adhere to our [Code of Conduct
   ```
   Run `python3 tools/bundle_selfhost.py` and full 3-stage bootstrap verification before opening a PR.
 
-- **Agent contract & metadata:** Edit `src/common/agent_contract.json` to update version metadata, commands, or embedded agent skills, then run `python3 tools/bundle_selfhost.py` (which regenerates `Version.py` and native Selfhost constants; `--check` rejects stale outputs). Custom struct/class `@annotations` are checked statically at compile time without executing code.
+- **Agent contract & metadata:** Edit `src/common/agent_contract.json` to update version metadata, commands, or embedded agent skills, then run `python3 tools/bundle_selfhost.py` (which regenerates `Version.py` and native Selfhost constants; `--check` rejects stale outputs). Custom struct/class `@annotations` are checked statically at compile time without executing code. See [tools/README.md](tools/README.md) for the complete index of maintainer, packaging, validation, and showcase scripts.
 
 The Wysna toolchain consists of two primary compiler engines and a unified C99 runtime.
 Seed's batch CLI and LSP share `compiler/CompilerService.py`, which returns a

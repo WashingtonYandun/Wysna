@@ -73,17 +73,18 @@ class NativeToolchain:
         command = compiler_command()
         if profile not in (None, 'dev', 'release', 'size'):
             raise ValueError('Unknown C99 optimization profile: ' + str(profile))
-        optimization = {'dev': '-O0', 'release': '-O2', 'size': '-Os'}.get(profile, '-O2')
+        optimization = {'dev': '-O0', 'release': '-O3', 'size': '-Os'}.get(profile, '-O2')
+        release_defines = ['-DWYSNA_PROFILE_RELEASE=1'] if profile == 'release' else []
         profile_flags = (
             ['-g', '-ffunction-sections', '-fdata-sections']
             if profile in ('dev', 'release')
             else ['-ffunction-sections', '-fdata-sections']
         )
-        base = (command + ['-std=c99', optimization, f'-I{self.repo_root}'] + profile_flags
+        base = (command + ['-std=c99', optimization, f'-I{self.repo_root}'] + release_defines + profile_flags
                 + curl_cflags + sanitizer_flags)
         output_path = executable_name(os.fspath(output))
         libraries = tuple(os.fspath(library) for library in link_libraries)
-        clock_adapter = os.path.join(self.repo_root, 'bench', 'clock_adapter.c')
+        clock_adapter = os.path.join(self.repo_root, 'bench', 'micro', 'clock_adapter.c')
         if ('wysna_benchmark_nanoseconds' in c_source
                 and not any(lib.replace('\\', '/').endswith('clock_adapter.c') for lib in libraries)
                 and os.path.isfile(clock_adapter)):
@@ -245,13 +246,16 @@ class NativeToolchain:
                     source = '#define WYSNA_HAS_HTTP 1\n' + source
         return CompilerEmissionResult(source, codegen_ms)
 
-    def check_compiler(self, compiler_path, file, json_output=False):
+    def check_compiler(self, compiler_path, file, json_output=False, capability_policy=None):
         """Use the independent selfhost compiler binary to check a source file without emitting code."""
         input_path = os.path.abspath(os.fspath(file))
         input_directory = os.path.dirname(input_path) or os.getcwd()
         flags = ["--check-json" if json_output is True else "--check"]
         if json_output == "json-v1":
             flags.append("--output-format=json-v1")
+        if capability_policy is not None:
+            mode, caps = capability_policy
+            flags.extend([f"--{mode}", ",".join(sorted(caps))])
         started = time.perf_counter()
         result = subprocess.run(
             [os.fspath(compiler_path), "--stdlib-root", str(Path(self.repo_root) / "stdlib"),

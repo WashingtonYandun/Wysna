@@ -1,0 +1,49 @@
+use std.fmt
+
+pub fn main(world: World) -> Void raises {
+    var flags: [100001]u8 = [0_u8; 100001]
+    var rep: i32 = 0
+    var count: i32 = 0
+    var sum_lo: i64 = 0
+    while rep < 20 {
+        var i: i32 = 0
+        while i <= 100000 {
+            flags[i] = 1_u8
+            i = i + 1
+        }
+        flags[0] = 0_u8
+        flags[1] = 0_u8
+        var p: i32 = 2
+        while p * p <= 100000 {
+            if flags[p] == 1_u8 {
+                var m: i32 = p * p
+                while m <= 100000 {
+                    flags[m] = 0_u8
+                    m = m + p
+                }
+            }
+            p = p + 1
+        }
+        count = 0
+        sum_lo = 0
+        var k: i32 = 2
+        while k <= 100000 {
+            if flags[k] == 1_u8 {
+                count = count + 1
+                sum_lo = (sum_lo + (k as i64)) % 1000000007
+            }
+            k = k + 1
+        }
+        rep = rep + 1
+    }
+    var b1: [32]u8 = [0_u8; 32]
+    var b2: [32]u8 = [0_u8; 32]
+    let s1: Maybe<Span<u8>> = std.fmt.i32(b1, count)
+    let s2: Maybe<Span<u8>> = std.fmt.i32(b2, sum_lo as i32)
+    if s1.has && s2.has {
+        check world.out.write(s1.value)
+        check world.out.write(" ")
+        check world.out.write(s2.value)
+        check world.out.write("\n")
+    }
+}

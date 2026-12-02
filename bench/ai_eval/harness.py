@@ -48,7 +48,7 @@ Key Wysna Grammar and Rules:
    - `for item in list_expr { ... }`, `for k, v in d { ... }` or `for k, v in d.items() { ... }`, `for i in 0..limit { ... }` (exclusive), `1..=limit` (inclusive), `while cond { ... }`.
    - `let label = match value { 1 | 2 => "low", 3..=10 => "mid", _ => "high" }` (arms take expressions or `{ ... }` blocks; always use `_ =>`, never `* =>` or `else =>`).
 6. Standard Prelude Functions:
-   - `print(...)`, `eprint(...)`, `exit(code)`, `len(x)`, `args()`, `env(name) -> str?`, `unix_time() -> int`.
+   - `print(...)`, `eprint(...)`, `exit(code)`, `len(x)`, `args()` (`args()[0]` is the executable path; CLI arguments start at `args()[1]`), `env(name) -> str?`, `unix_time() -> int`.
    - `read_file(path) -> str ! IoError`, `write_file(path, content) -> unit ! IoError`.
    - Conversions & helpers: `str(x)`, `int(x)`, `u8(x) -> u8?`, `float(x)`, `chr(c)`, `ord(s)`, `slice(x, start, end)`, `join_strings(parts, sep)`, `bytes(s)`, `dict_items(d)`.
 7. Collections & Strings (Copy-on-Write values):
@@ -56,7 +56,7 @@ Key Wysna Grammar and Rules:
    - `list[T]`: `.append(item)`, `.pop()`, `.clear()`, `.contains(item)`, `.is_empty()`, `x in xs`.
    - `dict[K, V]`: `.get(key)` (returns `V?`), `.keys()`, `.values()`, `.items()`, `.contains(key)`, `.remove(key)`, `.clear()`, `.is_empty()`, `k in d`.
 8. Error Handling & Closures:
-   - `let content = read_file(path)?` (postfix propagation), `expr else err { fallback }`, `opt ?? default`.
+   - `let content = read_file(path)?` (postfix propagation), `expr else err { fallback }`, `opt ?? default`, explicit error union returns `return Ok(value)` and `return Err(IoError { message: "..." })` (or your error struct).
    - Lambdas `|x: int| => x * 2` capture outer values as immutable snapshots (use a `class` or return updated values for mutable state).
 9. Structs, Enums & Classes:
    - `struct Name { field: type }` initialized as `Name { field: value }` or `Name { field: new_val, ..base }`.
@@ -67,7 +67,10 @@ Key Wysna Grammar and Rules:
    - `import "std/fs" as fs`: `exists`, `is_dir`, `is_file`, `list_dir`, `mkdir_all`, `copy`, `rename`, `remove_file`.
    - `import "std/path" as path`: `join`, `basename`, `dirname`, `ext`.
    - `import "std/text" as text`, `import "std/parse" as parse`, `import "std/environment" as environment`.
-   - `import "std/json" as json`, `import "std/csv" as csv`, `import "std/crypto" as crypto`, `import "std/time" as time`.
+   - `import "std/json" as json`: functional API over `json.Value` (never `.get()` on `Value`; qualify imported module types like `json.Value`, `json.JsonError`, or import them directly with `from "std/json" use { Value, JsonError }`):
+     - Optional accessors (`-> T?`, unwrap with `??`): `json.get(v, key) -> json.Value?`, `json.at(v, idx) -> json.Value?`, `json.as_string(v) -> str?`, `json.as_array(v) -> list[json.Value]?`, `json.as_object(v) -> dict[str, json.Value]?`, `json.as_bool(v) -> bool?`, `json.as_number(v) -> str?`.
+     - Result functions (`-> T ! json.JsonError`, unwrap with `?` or `else err { ... }`, NEVER `??`): `json.parse(s) -> json.Value ! json.JsonError`, `json.get_str(v, key)`, `json.get_int(v, key)`, `json.get_float(v, key)`, `json.get_bool(v, key)`, `json.to_str(v)`, `json.to_int(v)`, `json.to_array(v)`, `json.to_object(v)`, `json.stringify(v)`.
+   - `import "std/csv" as csv`, `import "std/crypto" as crypto`, `import "std/time" as time`.
    - `import "std/process" as proc`: `run(...)`, `capture(...)`.
    - `import "std/async" as async_rt` (`run_group`, `spawn`, `sleep_ms`, `all`, `race`), `import "std/http" as http` (`get`, `post_json`, `batch_get`, `batch_get_group`).
    - `from "std/algorithms" use { map, filter, fold, any, all, sort, parallel_map }`.
@@ -75,13 +78,50 @@ Key Wysna Grammar and Rules:
    - Line comments begin with `#` and doc comments with `##` (block comments `/* ... */` also supported). Never use `//`.
 
 Always output valid Wysna code enclosed in a ```wysna ... ``` code block.
-If multiple files are required, prefix each file with `### filename.wysna`.
+If multiple files are required, place `### filename.wysna` outside (immediately before) each ```wysna ... ``` block and include every modified/required file on revisions.
 """
 )
 
 
+PROMPT_ATTRIBUTION_METHOD = "estimate: character share per prompt source, scaled to provider-reported prompt_tokens"
+PROMPT_ATTRIBUTION_SOURCES = ("system", "task", "fixtures", "repair_feedback", "prior_assistant")
+
+
+def attribute_prompt_tokens(prompt_tokens: int, chars: Dict[str, int]) -> Dict[str, int]:
+    """Split provider-reported prompt tokens across sources by character share (largest remainder).
+
+    This is an estimate: providers report one prompt total, so the split assumes a uniform
+    tokens-per-character ratio across sources. The parts always sum to ``prompt_tokens``.
+    """
+    total_chars = sum(max(0, value) for value in chars.values())
+    if prompt_tokens <= 0 or total_chars <= 0:
+        return {name: 0 for name in chars}
+    exact = {name: prompt_tokens * max(0, value) / total_chars for name, value in chars.items()}
+    parts = {name: int(value) for name, value in exact.items()}
+    leftover = prompt_tokens - sum(parts.values())
+    for name in sorted(exact, key=lambda key: (exact[key] - parts[key], key), reverse=True)[:leftover]:
+        parts[name] += 1
+    return parts
+
+
+def prompt_char_shares(system_chars: int, task_chars: int, fixture_chars: int,
+                       history: List[Dict[str, str]], cycle: int, current_prompt: str) -> Dict[str, int]:
+    """Character counts per prompt source for the request about to be sent."""
+    feedback = sum(len(item["content"]) for index, item in enumerate(history)
+                   if item["role"] == "user" and index > 0)
+    if cycle > 0:
+        feedback += len(current_prompt)
+    prior_assistant = sum(len(item["content"]) for item in history if item["role"] == "assistant")
+    return {"system": system_chars, "task": task_chars, "fixtures": fixture_chars,
+            "repair_feedback": feedback, "prior_assistant": prior_assistant}
+
+
 class EvaluationHarness:
     """Executes the AI evaluation benchmark against a compiler instance."""
+
+    language_label = "Wysna"
+    code_fence_tag = "wysna"
+    system_prompt = SYSTEM_PROMPT
 
     def __init__(
         self,
@@ -115,22 +155,59 @@ class EvaluationHarness:
             raise ValueError(f"Resolved path escapes workspace: {relative_path!r}")
         return candidate
 
+    def normalize_entrypoint(self, files: Dict[str, str], task: Task) -> Dict[str, str]:
+        """Treat a single newly named file as the task entrypoint.
+
+        Models often label their only file after the program (``### grep_lite.wysna``). Nothing can
+        import a brand-new single file, so it is the entrypoint. Files that match a fixture are
+        deliberate edits to an existing module and stay untouched.
+        """
+        if len(files) != 1 or task.entrypoint in files:
+            return files
+        (name, content), = files.items()
+        if name in task.fixtures:
+            return files
+        try:
+            # A rename must never hide an unsafe path: leave it intact so confinement rejects it.
+            self._resolve_confined_path(tempfile.gettempdir(), name)
+        except ValueError:
+            return files
+        return {task.entrypoint: content}
+
     def extract_code_blocks(self, text: str) -> Dict[str, str]:
         """Extracts file contents from markdown code blocks or file markers."""
         files: Dict[str, str] = {}
 
         # Check for multi-file header markers: `### filename.wysna\n```wysna ... ```
-        pattern = re.compile(r"###\s+([\w\.\-_/]+\.wysna)\s*```(?:wysna|w)?\n(.*?)```", re.DOTALL)
+        pattern = re.compile(r"###\s+`?([\w.\-_/]+\.wysna)`?\s*```(?:wysna|w)?\n(.*?)```", re.DOTALL)
         matches = pattern.findall(text)
         if matches:
             for filename, content in matches:
                 files[filename.strip()] = content
             return files
 
-        # Fallback: extract single ```wysna code block
+        # Check for named fence headers: ```wysna:filename.wysna or ```wysna filename.wysna
+        fence_named_pattern = re.compile(
+            r"```(?:wysna|w)?[:\s]+([\w.\-_/]+\.wysna)\n(.*?)```",
+            re.DOTALL,
+        )
+        fence_named_matches = fence_named_pattern.findall(text)
+        if fence_named_matches:
+            for filename, content in fence_named_matches:
+                files[filename.strip()] = content
+            return files
+
+        # Fallback: extract single ```wysna code block (splitting internal ### filename.wysna markers if present)
         single_pattern = re.compile(r"```(?:wysna|w)?\n(.*?)```", re.DOTALL)
         single_matches = single_pattern.findall(text)
         if single_matches:
+            inner_header = re.compile(r"(?m)^###\s+`?([\w.\-_/]+\.wysna)`?\s*$")
+            parts = inner_header.split(single_matches[0])
+            if len(parts) >= 3:
+                for idx in range(1, len(parts), 2):
+                    files[parts[idx].strip()] = parts[idx + 1].lstrip("\r\n")
+                if files:
+                    return files
             return {"main.wysna": single_matches[0]}
 
         # If no markdown fences found, treat raw text as main.wysna if it contains fn main
@@ -142,16 +219,27 @@ class EvaluationHarness:
     def classify_error(self, stderr: str, diagnostics: List[Dict[str, Any]]) -> str:
         """Classifies compiler or test failure into a standard failure taxonomy."""
         combined = stderr.lower() + " ".join(d.get("message", "").lower() for d in diagnostics)
+        codes = {str(d.get("code", "")).upper() for d in diagnostics}
 
-        if "syntaxerror" in combined or any(d.get("code", "").startswith("W0") for d in diagnostics):
+        if "syntaxerror" in combined or any(code.startswith("W0") for code in codes):
             return "syntax"
-        if "type mismatch" in combined or "typeerror" in combined or any(d.get("code", "").startswith("W2") for d in diagnostics):
+        if "type mismatch" in combined or "typeerror" in combined or any(code.startswith("W2") for code in codes):
             return "type"
-        if "circular import" in combined or any(d.get("code", "") == "W1003" for d in diagnostics):
+        if "circular import" in combined or "W1003" in codes:
             return "circular_dependency"
-        if any(tok in combined for tok in ["no module named", "undefined identifier", "unresolved", "not found in module"]):
+        if "W1001" in codes or "W3002" in codes or any(
+            tok in combined for tok in [
+                "no module named",
+                "undefined identifier",
+                "unknown identifier",
+                "unknown member",
+                "unresolved",
+                "not found in module",
+            ]
+        ):
             return "api_hallucination"
-        if "traceback" in stderr.lower():
+        stderr_lower = stderr.lower()
+        if "traceback" in stderr_lower or any(tag in stderr_lower for tag in ("[w4001]", "[w4002]", "[w4003]", "[w4004]")):
             return "runtime_panic"
         return "oracle_mismatch"
 
@@ -197,7 +285,11 @@ class EvaluationHarness:
 
     def run_auto_fix(self, workspace_dir: str, files: Dict[str, str]) -> bool:
         """Applies deterministic compiler machine fixes (`wysna fix --apply`) in place."""
-        from tooling.FixCLI import fix_source
+        is_native_cli = bool(self.compiler_cmd) and not os.path.basename(self.compiler_cmd[0]).lower().startswith("python")
+        fix_source = None
+        if not is_native_cli:
+            from tooling.FixCLI import fix_source as _fix_source
+            fix_source = _fix_source
         changed_any = False
         for fname in list(files.keys()):
             try:
@@ -208,11 +300,24 @@ class EvaluationHarness:
                 continue
             try:
                 src = target_path.read_text(encoding="utf-8")
-                fixed = fix_source(str(target_path), src)
-                if fixed.get("changed"):
-                    target_path.write_text(fixed["fixed_source"], encoding="utf-8")
-                    files[fname] = fixed["fixed_source"]
-                    changed_any = True
+                if is_native_cli:
+                    subprocess.run(
+                        self.compiler_cmd + ["fix", str(target_path), "--apply"],
+                        cwd=workspace_dir,
+                        capture_output=True,
+                        text=True,
+                        timeout=self.timeout_seconds,
+                    )
+                    after = target_path.read_text(encoding="utf-8")
+                    if after != src:
+                        files[fname] = after
+                        changed_any = True
+                else:
+                    fixed = fix_source(str(target_path), src)
+                    if fixed.get("changed"):
+                        target_path.write_text(fixed["fixed_source"], encoding="utf-8")
+                        files[fname] = fixed["fixed_source"]
+                        changed_any = True
             except Exception:
                 continue
         return changed_any
@@ -223,7 +328,17 @@ class EvaluationHarness:
         code = diag.get("code", "ERR")
         msg = diag.get("message", "")
         data = diag.get("data") or {}
-        line_info = f"line {diag['line']}" if "line" in diag else ""
+        line = diag.get("line")
+        span = diag.get("primary_span")
+        if line is None and isinstance(span, dict):
+            line = span.get("start_line") or span.get("line")
+            if line is None and isinstance(span.get("source_id"), str) and isinstance(span.get("start_byte"), int):
+                try:
+                    raw = Path(span["source_id"]).read_bytes()
+                    line = raw[: max(0, span["start_byte"])].count(b"\n") + 1
+                except OSError:
+                    line = None
+        line_info = f"line {line}" if line is not None else ""
         details = []
         if "expected" in data and "found" in data:
             details.append(f"expected={data['expected']}, found={data['found']}")
@@ -335,10 +450,10 @@ class EvaluationHarness:
         return True, None
 
     def generate_completion(self, provider, prompt, history, workspace):
-        return provider.generate(SYSTEM_PROMPT, prompt, history)
+        return provider.generate(self.system_prompt, prompt, history)
 
     def workspace_context(self, fixtures):
-        return "".join(f"### {name}\n```wysna\n{content}\n```\n" for name, content in fixtures.items())
+        return "".join(f"### {name}\n```{self.code_fence_tag}\n{content}\n```\n" for name, content in fixtures.items())
 
     def evaluate_task(self, task: Task, provider: LlmProvider) -> TaskEvaluationResult:
         """Evaluates a single task with initial attempt and up to max_repair_cycles."""
@@ -374,6 +489,9 @@ class EvaluationHarness:
             if task.fixtures:
                 user_prompt += "\nExisting Workspace Files:\n"
                 user_prompt += self.workspace_context(task.fixtures)
+            fixture_chars = len(self.workspace_context(task.fixtures)) if task.fixtures else 0
+            task_chars = len(user_prompt) - fixture_chars
+            system_chars = len(self.system_prompt)
 
             for cycle in range(self.max_repair_cycles + 1):
                 attempt_wall_start = time.perf_counter()
@@ -381,11 +499,14 @@ class EvaluationHarness:
                 total_provider_latency_ms += lat_ms
                 prompt_tok = tokens.get("prompt_tokens", 0)
                 comp_tok = tokens.get("completion_tokens", 0)
+                prompt_breakdown = attribute_prompt_tokens(prompt_tok, prompt_char_shares(
+                    system_chars, task_chars, fixture_chars, conversation_history, cycle, user_prompt))
                 total_tokens += prompt_tok + comp_tok
 
                 extracted_files = self.extract_code_blocks(completion)
                 if not extracted_files:
                     extracted_files = {task.entrypoint: completion}
+                extracted_files = self.normalize_entrypoint(extracted_files, task)
 
                 entrypoint_code = extracted_files.get(task.entrypoint, completion)
                 try:
@@ -412,6 +533,7 @@ class EvaluationHarness:
                         wall_time_ms=(time.perf_counter() - attempt_wall_start) * 1000.0,
                         prompt_tokens=prompt_tok,
                         completion_tokens=comp_tok,
+                        prompt_breakdown=prompt_breakdown,
                     )
                     final_error = "unsafe_path"
                     attempts.append(record)
@@ -421,7 +543,7 @@ class EvaluationHarness:
                         user_prompt = (
                             f"[Task: {task.id}] Rejected unsafe output path outside workspace:\n"
                             f"{err_msg}\n\n"
-                            f"Output relative workspace paths only in ```wysna code blocks."
+                            f"Output relative workspace paths only in ```{self.code_fence_tag} code blocks."
                         )
                     continue
 
@@ -461,6 +583,18 @@ class EvaluationHarness:
                     provider_latency_ms=lat_ms,
                     prompt_tokens=prompt_tok,
                     completion_tokens=comp_tok,
+                    prompt_breakdown=prompt_breakdown,
+                )
+
+                is_multifile = (
+                    len(extracted_files) > 1
+                    or len(task.fixtures) > 1
+                    or (f".{self.code_fence_tag}" in task.instruction and task.entrypoint in task.instruction)
+                )
+                output_instruction = (
+                    f"Output every required file with a `### {task.entrypoint}` heading immediately before its ```{self.code_fence_tag} code block."
+                    if is_multifile
+                    else f"Output the complete revised {self.language_label} code in a ```{self.code_fence_tag} code block."
                 )
 
                 if not check_passed:
@@ -481,9 +615,9 @@ class EvaluationHarness:
                         conversation_history.append({"role": "user", "content": user_prompt})
                         conversation_history.append({"role": "assistant", "content": completion})
                         user_prompt = (
-                            f"[Task: {task.id}] The Wysna compiler rejected your program with the following diagnostics:\n"
+                            f"[Task: {task.id}] The {self.language_label} compiler rejected your program with the following diagnostics:\n"
                             f"{diag_summary}\n\n"
-                            f"Please correct the error and output the complete revised Wysna code in a ```wysna code block."
+                            f"Please correct the error. {output_instruction}"
                         )
                     continue
 
@@ -514,7 +648,7 @@ class EvaluationHarness:
                         user_prompt = (
                             f"[Task: {task.id}] Your code compiled, but failed functional oracle tests:\n"
                             f"{oracle_failure}\n\n"
-                            f"Please fix the logic and output the revised code in a ```wysna code block."
+                            f"Please fix the logic. {output_instruction}"
                         )
 
             task_wall_ms = (time.perf_counter() - task_wall_start) * 1000.0
@@ -600,6 +734,9 @@ class EvaluationHarness:
             if on_task_complete is not None:
                 on_task_complete(res, results)
 
+        attribution_by_source: Dict[str, int] = {}
+        attribution_prompt = 0
+        attribution_completion = 0
         for res in results:
             if res.status == "blocked":
                 blocked_count += 1
@@ -609,6 +746,11 @@ class EvaluationHarness:
                 total_wall_ms += res.wall_time_ms
                 total_turns += res.model_turns
                 total_tok += res.total_tokens
+                for attempt in res.attempts:
+                    attribution_prompt += attempt.prompt_tokens
+                    attribution_completion += attempt.completion_tokens
+                    for source, value in attempt.prompt_breakdown.items():
+                        attribution_by_source[source] = attribution_by_source.get(source, 0) + value
 
                 if res.raw_first_check_passed:
                     raw_first_check_pass_count += 1
@@ -675,5 +817,11 @@ class EvaluationHarness:
             avg_model_turns=total_turns / denom,
             total_model_turns=total_turns,
             total_tokens=total_tok,
+            prompt_token_attribution={
+                "method": PROMPT_ATTRIBUTION_METHOD,
+                "prompt_tokens": attribution_prompt,
+                "completion_tokens": attribution_completion,
+                "prompt_by_source": attribution_by_source,
+            },
             results=results,
         )

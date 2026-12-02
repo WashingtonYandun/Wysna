@@ -64,6 +64,22 @@ fn run_compiler() -> unit ! IoError {
         tool_handle_packages(clean, json_v1)
         return
     }
+    if cmd == "init" {
+        proj_cmd_init(clean, json_v1)
+        return
+    }
+    if cmd == "install" {
+        pkg_cmd_install(pkg_rewrite_top_args("install", clean), json_v1)
+        return
+    }
+    if cmd == "add" {
+        pkg_cmd_add_smart(pkg_rewrite_top_args("add", clean), true, json_v1)
+        return
+    }
+    if cmd == "remove" {
+        pkg_cmd_remove_smart(pkg_rewrite_top_args("remove", clean), true, json_v1)
+        return
+    }
     if cmd == "schema" {
         tool_handle_schema(clean, json_v1)
         return
@@ -83,17 +99,38 @@ fn run_compiler() -> unit ! IoError {
     if cmd == "check" {
         let mut target = ""
         let mut legacy = false
+        let mut allow_raw = ""
+        let mut deny_raw = ""
+        let mut has_allow = false
+        let mut has_deny = false
         let mut i = 1
         while i < len(clean) {
             let a = clean[i]
             if a == "--output-format=json-v1" { i = i + 1 }
             elif a == "--output-format" and i + 1 < len(clean) { i = i + 2 }
             elif a == "--json" { legacy = true i = i + 1 }
-            elif len(a) > 0 and a[0] != "-" and target == "" { target = a i = i + 1 }
+            elif a == "--allow" and i + 1 < len(clean) {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = clean[i + 1] i = i + 2
+            } elif len(a) > 8 and slice(a, 0, 8) == "--allow=" {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = slice(a, 8, len(a)) i = i + 1
+            } elif a == "--deny" and i + 1 < len(clean) {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = clean[i + 1] i = i + 2
+            } elif len(a) > 7 and slice(a, 0, 7) == "--deny=" {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = slice(a, 7, len(a)) i = i + 1
+            } elif len(a) > 0 and a[0] != "-" and target == "" { target = a i = i + 1 }
             else { report_error("<cli>", "W5002", 1, 1, "unknown option for check: " + a) }
         }
+        if has_allow and has_deny { report_error("<cli>", "W5002", 1, 1, "cannot combine --allow and --deny") }
+        let mut policy_mode = ""
+        let mut policy_caps: list[str] = []
+        if has_allow { policy_mode = "allow" policy_caps = sandbox_parse_cap_list(allow_raw) }
+        elif has_deny { policy_mode = "deny" policy_caps = sandbox_parse_cap_list(deny_raw) }
         if target == "" { report_error("<cli>", "W5002", 1, 1, "check requires a source file path") }
-        tool_handle_check_v1(target, legacy, json_v1)
+        tool_handle_check_v1(target, legacy, json_v1, policy_mode, policy_caps)
         return
     }
     if cmd == "fmt" {
@@ -130,22 +167,43 @@ fn run_compiler() -> unit ! IoError {
     for item in clean { cli.append(item) }
     if len(cli) > 1 and (cli[1] == "--check" or cli[1] == "--check-json") {
         let mut in_path = ""
+        let mut allow_raw = ""
+        let mut deny_raw = ""
+        let mut has_allow = false
+        let mut has_deny = false
         let mut i = 2
         while i < len(cli) {
             let a = cli[i]
             if a == "--output-format=json-v1" { i = i + 1 }
             elif a == "--output-format" and i + 1 < len(cli) { i = i + 2 }
-            elif len(a) > 0 and a[0] != "-" and in_path == "" { in_path = a i = i + 1 }
+            elif a == "--allow" and i + 1 < len(cli) {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = cli[i + 1] i = i + 2
+            } elif len(a) > 8 and slice(a, 0, 8) == "--allow=" {
+                if has_allow { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_allow = true allow_raw = slice(a, 8, len(a)) i = i + 1
+            } elif a == "--deny" and i + 1 < len(cli) {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = cli[i + 1] i = i + 2
+            } elif len(a) > 7 and slice(a, 0, 7) == "--deny=" {
+                if has_deny { report_error("<cli>", "W5002", 1, 1, "--allow and --deny may be specified only once") }
+                has_deny = true deny_raw = slice(a, 7, len(a)) i = i + 1
+            } elif len(a) > 0 and a[0] != "-" and in_path == "" { in_path = a i = i + 1 }
             else {
                 eprint("[W5002] Usage: Wysna Compiler --check INPUT")
                 exit(2)
             }
         }
+        if has_allow and has_deny { report_error("<cli>", "W5002", 1, 1, "cannot combine --allow and --deny") }
+        let mut policy_mode = ""
+        let mut policy_caps: list[str] = []
+        if has_allow { policy_mode = "allow" policy_caps = sandbox_parse_cap_list(allow_raw) }
+        elif has_deny { policy_mode = "deny" policy_caps = sandbox_parse_cap_list(deny_raw) }
         if in_path == "" {
             eprint("[W5002] Usage: Wysna Compiler --check INPUT")
             exit(2)
         }
-        tool_handle_check_v1(in_path, cli[1] == "--check-json", json_v1)
+        tool_handle_check_v1(in_path, cli[1] == "--check-json", json_v1, policy_mode, policy_caps)
         return
     }
     if len(cli) > 1 and (cli[1] == "--fmt" or cli[1] == "--fmt-write") {
@@ -207,8 +265,11 @@ fn run_compiler() -> unit ! IoError {
             else { positional.append(arg) ci = ci + 1 }
         }
         if has_allow and has_deny { report_error("<cli>", "W5002", 1, 1, "cannot combine --allow and --deny") }
-        if (sandbox_on or has_allow or has_deny) and mode_flag != "--emit-c-mir" {
-            report_error("<cli>", "W5002", 1, 1, "--sandbox/--allow/--deny is supported only with --emit-c-mir")
+        if sandbox_on and mode_flag != "--emit-c-mir" {
+            report_error("<cli>", "W5002", 1, 1, "--sandbox is supported only with --emit-c-mir")
+        }
+        if (has_allow or has_deny) and mode_flag != "--emit-c-mir" and mode_flag != "--check-mir" {
+            report_error("<cli>", "W5002", 1, 1, "--allow/--deny is supported only with --emit-c-mir or --check-mir")
         }
         if (len(positional) != 1 and len(positional) != 2) or (mode_flag == "--check-mir" and len(positional) != 1) {
             eprint("[W5002] Usage: Wysna Compiler --emit-mir INPUT")
@@ -220,6 +281,11 @@ fn run_compiler() -> unit ! IoError {
         let module = if mode_flag == "--check-mir" { mir_build(checked) } else { mir_build_optimized(checked) }
         if mode_flag == "--check-mir" {
             mir_verify(module)
+            if has_allow or has_deny {
+                let s_mode = if has_deny { "deny" } else { "allow" }
+                let s_caps = if has_deny { sandbox_parse_cap_list(deny_raw) } else { sandbox_parse_cap_list(allow_raw) }
+                let _hdr = sandbox_enforce_and_header(module, in_file, s_mode, s_caps)
+            }
             let warnings = lint_collect_warnings(checked, source, in_file)
             lint_print_warnings_stderr(warnings)
         } else {

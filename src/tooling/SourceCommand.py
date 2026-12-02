@@ -38,7 +38,7 @@ def _bounded_tool_output(value: str, limit: int = 8192) -> str:
 
 
 def _write_json_v1(command, status, exit_code, *, errors=(), source_by_file=None,
-                   extra_diagnostics=(), artifacts=(), target=None):
+                   extra_diagnostics=(), artifacts=(), target=None, safety_facts=None):
     diagnostics = list(extra_diagnostics)
     span_cache = {}
     for error in errors:
@@ -47,7 +47,7 @@ def _write_json_v1(command, status, exit_code, *, errors=(), source_by_file=None
                            for item in nested)
     write_tool_result(
         tool_result(command, status, exit_code, diagnostics=diagnostics,
-                    artifacts=artifacts, target=target),
+                    artifacts=artifacts, target=target, safety_facts=safety_facts),
         sys.stdout,
     )
 
@@ -176,30 +176,32 @@ def run_pipeline(
             if capability_policy is None:
                 from tooling.CapabilityPolicy import DEFAULT_SANDBOX_CAPABILITIES
                 capability_policy = ("allow", DEFAULT_SANDBOX_CAPABILITIES)
-        elif capability_policy is not None and (
+        elif capability_policy is not None and not check_only and (
                 backend != "c99" or engine != "seed"
-                or check_only or fmt_only or show_tokens or show_ast or show_mir
+                or fmt_only or show_tokens or show_ast or show_mir
                 or emit_c_path is not None or build_bin_path is not None
                 or emit_llvm_path is not None):
-            raise WysnaError("Capability policy applies only to interpreted run",
+            raise WysnaError("Capability policy applies only to interpreted run and check",
                              code="W5002", stage="options")
 
         compiler_direct = engine == "compiler"
         if engine == "compiler" and (
                 file_name == "<stdin>" or show_tokens
                 or show_ast or show_mir or emit_llvm_path is not None
-                or capability_policy is not None):
+                or (capability_policy is not None and not check_only)):
             raise WysnaError(
                 "The compiler engine supports check, fmt, run, emit-c, and build; "
                 "AST and token inspection require the Seed engine",
                 code="W5002", stage="options")
 
         import time
+        from tooling.SafetyFacts import collect_safety_facts, unchecked_safety_facts
 
         t_start = time.perf_counter()
         lex_ms = parse_ms = check_ms = 0.0
         ast = None
         checked = None
+        check_safety_facts = unchecked_safety_facts(policy=capability_policy) if check_only else None
 
         if engine == "compiler" and check_only:
             repo_root = get_repo_root()
@@ -208,11 +210,20 @@ def run_pipeline(
             try:
                 out, check_ms = toolchain.check_compiler(
                     selfhost_bin, file_name, json_output="json-v1" if json_v1 else json_diagnostics,
+                    capability_policy=capability_policy,
                 )
             except NativeCompilationError as exc:
                 if json_v1:
+                    try:
+                        parsed_envelope = json.loads(exc.stdout)
+                    except ValueError:
+                        parsed_envelope = None
+                    if isinstance(parsed_envelope, dict) and parsed_envelope.get("schema_version") == "wysna.tool-result/1":
+                        write_tool_result(parsed_envelope, sys.stdout)
+                        return 1
                     diagnostics = _native_diagnostics(exc.stdout, exc.stderr.strip(), file_name)
-                    _write_json_v1(tool_command, "diagnostic_error", 1, extra_diagnostics=diagnostics)
+                    _write_json_v1(tool_command, "diagnostic_error", 1, extra_diagnostics=diagnostics,
+                                   safety_facts=check_safety_facts)
                     return 1
                 print(exc.stderr.strip() or str(exc), file=sys.stderr)
                 return 1
@@ -347,23 +358,6 @@ def run_pipeline(
             print(dump(service.lower_mir(checked)), end="")
             return 0
 
-        if capability_policy is not None:
-            from tooling.CapabilityPolicy import (
-                enforce_capability_policy,
-                enforce_resolved_capability_policy,
-            )
-            report, bindings = service.explain_with_foreign_bindings(checked)
-            if sandbox:
-                enforce_resolved_capability_policy(
-                    report, capability_policy[0], capability_policy[1], file_name,
-                    untrusted_bindings=bindings,
-                )
-            else:
-                enforce_capability_policy(
-                    report, capability_policy[0], capability_policy[1], file_name,
-                    untrusted_bindings=bindings,
-                )
-
         cycle_warnings = []
         lint_warnings = []
         if warn_cycles or check_only:
@@ -380,12 +374,33 @@ def run_pipeline(
             for warning in lint_warnings:
                 print("warning" + render_diagnostic(warning, lint_sources, span_cache={}),
                       file=sys.stderr)
+            check_safety_facts = collect_safety_facts(
+                service, checked, arc_cycles=len(cycle_warnings), policy=capability_policy,
+            )
+
+        if capability_policy is not None:
+            from tooling.CapabilityPolicy import (
+                enforce_capability_policy,
+                enforce_resolved_capability_policy,
+            )
+            report, bindings = service.explain_with_foreign_bindings(checked)
+            if sandbox or check_only:
+                enforce_resolved_capability_policy(
+                    report, capability_policy[0], capability_policy[1], file_name,
+                    untrusted_bindings=bindings,
+                )
+            else:
+                enforce_capability_policy(
+                    report, capability_policy[0], capability_policy[1], file_name,
+                    untrusted_bindings=bindings,
+                )
 
         if check_only:
             if json_v1:
                 warning_records = _warning_records(cycle_warnings, lint_warnings, file_name,
                                                    _sources_for_diagnostics(file_name, source_code, service))
-                _write_json_v1(tool_command, "ok", 0, extra_diagnostics=warning_records)
+                _write_json_v1(tool_command, "ok", 0, extra_diagnostics=warning_records,
+                               safety_facts=check_safety_facts)
                 return 0
             if show_stats:
                 stat_obj = {
@@ -629,6 +644,7 @@ def run_pipeline(
                 tool_command, "diagnostic_error", 1, errors=[err],
                 source_by_file=_sources_for_diagnostics(
                     file_name, source_code, locals().get("service")),
+                safety_facts=locals().get("check_safety_facts") if tool_command == "check" else None,
             )
             return 1
         if json_diagnostics:

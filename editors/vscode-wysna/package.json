@@ -1,8 +1,8 @@
 {
   "name": "wysna-lang",
   "displayName": "Wysna Programming Language",
-  "description": "Syntax highlighting, LSP integration, and project impact tooling for the Wysna 1.0 general-purpose programming language",
-  "version": "1.1.0",
+  "description": "Syntax highlighting, LSP integration, safety facts checking, and project impact tooling for the Wysna 1.1 general-purpose programming language",
+  "version": "1.2.0",
   "publisher": "washingtonyandun",
   "engines": {
     "vscode": "^1.75.0"
@@ -12,12 +12,13 @@
   ],
   "main": "./extension.js",
   "activationEvents": [
-    "onCommand:wysna.projectImpact"
+    "onCommand:wysna.projectImpact",
+    "onCommand:wysna.checkSafetyFacts"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Project impact runs the Wysna executable in trusted workspaces only."
+      "description": "Project impact and safety checks run the Wysna executable in trusted workspaces only."
     }
   },
   "contributes": {
@@ -25,6 +26,11 @@
       {
         "command": "wysna.projectImpact",
         "title": "Wysna: Show Project Impact",
+        "enablement": "editorLangId == wysna"
+      },
+      {
+        "command": "wysna.checkSafetyFacts",
+        "title": "Wysna: Check Safety Facts",
         "enablement": "editorLangId == wysna"
       }
     ],

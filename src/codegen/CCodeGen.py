@@ -545,6 +545,23 @@ class CCodeGen:
             if stdlib_declaration(stmt, 'async', '_take_task_value', 2):
                 self.fn_Definitions.append(f"static WVal {c_name}({params_sig}) {{\n    return wysna_spawn_take_option(v_{stmt.params[0].name}, v_{stmt.params[1].name});\n}}")
                 return
+        for name, arity in (('byte_len', 1), ('byte_at', 2), ('slice_bytes', 3),
+                            ('_utf8_error_offset', 1), ('_utf8_from_valid_bytes', 1)):
+            if not stdlib_declaration(stmt, 'bytes', name, arity):
+                continue
+            p_vals = [f'v_{p.name}' for p in stmt.params]
+            if name == 'byte_len':
+                body = f'wysna_int(wysna_bytes_byte_len({p_vals[0]}))'
+            elif name == 'byte_at':
+                body = f'wysna_int(wysna_bytes_byte_at({p_vals[0]}, wysna_as_int({p_vals[1]})))'
+            elif name == 'slice_bytes':
+                body = f'wysna_bytes_slice_bytes({p_vals[0]}, wysna_as_int({p_vals[1]}), wysna_as_int({p_vals[2]}))'
+            elif name == '_utf8_error_offset':
+                body = f'wysna_int(wysna_bytes_utf8_error_offset({p_vals[0]}))'
+            else:
+                body = f'wysna_bytes_from_valid_utf8({p_vals[0]})'
+            self.fn_Definitions.append(f"static WVal {c_name}({params_sig}) {{\n    return {body};\n}}")
+            return
         prev_fallible = self.current_fn_fallible
         prev_err_type = self.current_fn_err_type
         previous_postcondition = self.current_fn_postcondition

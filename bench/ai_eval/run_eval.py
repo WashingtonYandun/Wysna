@@ -2,7 +2,7 @@
 """CLI runner for Wysna AI Authoring and Repair Benchmark.
 
 Usage:
-  python3 bench/ai_eval/run_eval.py [--provider=mock|gemini|openai] [--model=...] [--task=TASK-01] [--output=results.json]
+  python3 bench/ai_eval/run_eval.py [--provider=mock|gemini|anthropic|openai] [--model=...] [--task=TASK-01] [--output=results.json]
 """
 
 import argparse
@@ -17,17 +17,21 @@ sys.path[:0] = [REPO_ROOT, os.path.join(REPO_ROOT, "src")]
 
 from bench.ai_eval.harness import EvaluationHarness
 from bench.ai_eval.models import Task
-from bench.ai_eval.providers import GeminiProvider, MockProvider, OpenAICompatibleProvider
+from bench.ai_eval.providers import AnthropicProvider, GeminiProvider, MockProvider, OpenAICompatibleProvider
 from bench.ai_eval.checkpoint import load_checkpoint, save_checkpoint, run_config
 from bench.ai_eval.acceptance import evaluate_acceptance
 
 
-def _checkpoint_config(args, model_name: str, tasks_file: Path) -> dict:
+def _checkpoint_config(args, model_name: str, tasks_file: Path, wysna_bin: str | None = None) -> dict:
+    params = {"task_filter": args.task, "max_repair_cycles": args.max_repair_cycles,
+              "temperature": None if args.provider == "anthropic" else 0.2,
+              "max_tokens": 8192 if args.provider == "openai" else 4096}
+    if wysna_bin:
+        params["wysna_bin"] = wysna_bin
     return run_config(
         Path(REPO_ROOT), provider=args.provider, model=model_name, base_url=args.base_url,
         corpus=json.loads(tasks_file.read_text(encoding="utf-8")),
-        parameters={"task_filter": args.task, "max_repair_cycles": args.max_repair_cycles,
-                    "temperature": 0.2, "max_tokens": 8192 if args.provider == "openai" else 4096},
+        parameters=params,
         output_paths=(args.checkpoint, args.output),
     )
 
@@ -84,7 +88,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Wysna AI Authoring and Repair Benchmark Harness")
     parser.add_argument(
         "--provider",
-        choices=["mock", "gemini", "openai"],
+        choices=["mock", "gemini", "anthropic", "openai"],
         default="mock",
         help="LLM provider (default: mock for dry-run/CI)",
     )
@@ -103,8 +107,18 @@ def main() -> int:
                         help="Maximum diagnostic repair submissions per task")
     parser.add_argument("--base-url", type=str, default="http://localhost:1234/v1", help="OpenAI-compatible base URL")
     parser.add_argument("--api-key", type=str, default=None, help="API key for provider")
+    parser.add_argument("--wysna-bin", type=str, default=None,
+                        help="Path to a native wysna SDK binary to evaluate instead of Python Seed main.py")
 
     args = parser.parse_args()
+    compiler_cmd = None
+    resolved_bin = None
+    if args.wysna_bin:
+        bin_path = Path(args.wysna_bin).resolve()
+        if not bin_path.is_file():
+            parser.error(f"--wysna-bin not found: {args.wysna_bin}")
+        resolved_bin = str(bin_path)
+        compiler_cmd = [resolved_bin]
 
     # Load tasks
     tasks_file = Path(args.tasks_file).resolve()
@@ -120,6 +134,9 @@ def main() -> int:
     elif args.provider == "gemini":
         model_name = args.model or "gemini-flash-lite-latest"
         provider = GeminiProvider(api_key=args.api_key, model=model_name)
+    elif args.provider == "anthropic":
+        model_name = args.model or "claude-haiku-5-5"
+        provider = AnthropicProvider(api_key=args.api_key, model=model_name)
     elif args.provider == "openai":
         model_name = args.model or "local-model"
         provider = OpenAICompatibleProvider(
@@ -141,14 +158,14 @@ def main() -> int:
         if not args.task or task.id == args.task or args.task in task.domain
     ]
     completed_results = []
-    checkpoint_config = _checkpoint_config(args, model_name, tasks_file)
+    checkpoint_config = _checkpoint_config(args, model_name, tasks_file, resolved_bin)
     if args.checkpoint:
         selected_ids = {task.id for task in selected_tasks}
         completed_results = load_checkpoint(args.checkpoint, checkpoint_config, selected_ids)
         save_checkpoint(args.checkpoint, checkpoint_config, completed_results)
         print(f"Checkpoint: {len(completed_results)}/{len(selected_tasks)} tasks already complete")
 
-    harness = EvaluationHarness(repo_root=REPO_ROOT, max_repair_cycles=args.max_repair_cycles)
+    harness = EvaluationHarness(repo_root=REPO_ROOT, compiler_cmd=compiler_cmd, max_repair_cycles=args.max_repair_cycles)
     print(f"=== Starting Wysna AI Benchmark ({len(tasks)} tasks loaded) ===")
     print(f"Provider: {args.provider} | Model: {model_name}")
 

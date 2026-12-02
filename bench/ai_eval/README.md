@@ -1,10 +1,12 @@
 # Wysna AI Authoring and Repair Benchmark (SPEC-002)
 
-This benchmark implements the canonical evaluation protocol defined in **[SPEC-002 (Herramientas y autoría por IA)](../../SPEC.md)** and **ADR-030 / ADR-032**. Its purpose is to empirically measure how easily an AI agent can author, typecheck, execute, and repair idiomatic Wysna code.
+This benchmark implements the canonical evaluation protocol defined in **[SPEC-002 (AI Tooling & Authoring)](../../SPEC.md)** and **ADR-030 / ADR-032**. Its purpose is to empirically measure how easily an AI agent can author, typecheck, execute, and repair idiomatic Wysna code.
 
 ---
 
 ## 1. Methodology & Evaluation Protocol
+
+For published cross-language runtime comparisons and live `claude-haiku-5-5` empirical snapshots on `1.1.0`, see [docs/BENCHMARKS.md](../../docs/BENCHMARKS.md).
 
 1. **Cohort-frozen 30 Tasks:** The evaluation corpus contains exactly 30 tasks spanning 4 core domains. Tasks testing capabilities not yet present in the current toolchain (e.g. native SQLite driver) are formally registered as `BLOCKED` with explicit rationale, rather than removed.
 2. **Hidden Test Oracles:** The model receives only task descriptions, constraints, and workspace skeleton fixtures. All functional validation runs against independent, hidden oracles.
@@ -97,66 +99,83 @@ provider's supported configuration). Do not use a paid model for this run.
 PYTHONPATH=. pytest bench/ai_eval/tests/test_harness.py
 ```
 
-## Consultas elegidas por el modelo
+## Model-Selected Queries
 
-Usa `ab_cohort.py --interactive-tools` para comparar dos condiciones con el
-mismo modelo y las mismas pruebas. Ambas pueden leer un archivo Wysna del
-proyecto de trabajo. La condición B también puede consultar `graph` e
-`inspect` por símbolo. Cada intento admite dos consultas y una respuesta
-final. La medición suma los turnos y tokens de las consultas al total.
+Use `ab_cohort.py --interactive-tools` to compare two conditions with the same
+model and the same tests. Both can read a Wysna file from the working project.
+Condition B can also query `graph` and `inspect` by symbol. Each attempt allows
+two queries and one final response. Measurement adds the query turns and tokens
+to the total.
 
 ```sh
 python3 bench/ai_eval/ab_cohort.py --interactive-tools --provider openai --base-url http://localhost:1234/v1 --model MODEL_ID --output /tmp/wysna-ab.json
 ```
 
-Los informes con `oracle_revision: 2` verifican el diagnóstico de rechazo en stderr y
-el estado del archivo inmediatamente después de cada lote inválido. El oráculo
-prueba un destino ausente y otro que ya contiene datos. Para comparar tasas de
-éxito históricas, ejecuta ambas condiciones con la misma revisión del oráculo.
+Reports with `oracle_revision: 2` verify the rejection diagnostic on `stderr`
+and the file state immediately after each invalid batch. The oracle tests one
+missing target and one target that already contains data. To compare historical
+success rates, run both conditions with the same oracle revision.
 
-Ejecuta la evaluación con código generado dentro de un entorno aislado.
-El proveedor simulado comprueba el protocolo de consultas. Para medir éxito,
-tiempo y tokens de un modelo, utiliza un proveedor real con uso reportado.
+Run evaluations with generated code inside an isolated environment.
+The mock provider verifies the query protocol. To measure success rate, latency,
+and token usage for a real model, use a real provider that reports usage.
 
-## Impacto observado en proyectos
+## Observed Impact on Projects
 
-`impact_benchmark.py` contrasta el grafo con cambios de comportamiento en las
-pruebas declaradas de `shared-browser-app` y `wysofia-ops`. Por defecto aplica
-cinco mutaciones en copias temporales y ejecuta las pruebas antes y después.
-También admite comparar una revisión de Git con otra revisión o con el árbol
-de trabajo. Los cambios de código de salida y stdout sirven como oráculo
-para pruebas que pasan en la base y mantienen la misma fuente.
-Ambas revisiones se evalúan con el mismo compilador y biblioteca estándar
-del checkout que ejecuta el ensayo.
+`impact_benchmark.py` contrasts the semantic graph with behavioral changes in
+the declared tests of `shared-browser-app` and `audit-ops`. By default, it
+applies five mutations in temporary copies and runs the tests before and after.
+It also supports comparing one Git revision against another revision or against
+the working tree. Changes in exit code and `stdout` serve as the oracle for
+tests that pass on the base revision and keep the same source.
+Both revisions are evaluated using the same compiler and standard library from
+the checkout running the benchmark.
 
 ```sh
 python3 bench/ai_eval/impact_benchmark.py --output /tmp/wysna-impact.json
 python3 bench/ai_eval/impact_benchmark.py \
-  --project examples/wysofia-ops --base 2c77631 --entry src/main.wysna \
+  --project examples/audit-ops --base 2c77631 --entry src/main.wysna \
   --symbol parse_events_json --symbol decode_event --output /tmp/wysna-impact-revisions.json
 ```
 
-Pasa `--native-compiler` con la ruta al compilador Selfhost para medir también
-su grafo. El informe incluye pruebas observadas que el grafo encontró,
-pruebas inciertas, omisiones, tiempo del grafo y tiempo de las pruebas
-seleccionadas. La selección incluye las entradas inciertas. La comparación del
-contexto usa tokens léxicos como aproximación. Los tokens facturados y el
-tiempo del modelo se miden con el proveedor real en el ensayo A/B.
+Pass `--native-compiler` with the path to the Selfhost compiler to also measure
+its graph. The report includes observed tests found by the graph, uncertain
+tests, omissions, graph time, and selected test time. Selection includes
+uncertain entries. Context comparison uses lexical tokens as an approximation.
+Billed tokens and model latency are measured against a real provider in the A/B
+harness.
 
-## Campañas aplazadas y verificación sin red
+## Deferred Campaigns and Offline Verification
 
-Las campañas reales están aplazadas por decisión del mantenedor, sin presupuesto ni credenciales. No se programa una ejecución al reiniciarse la cuota. Los proveedores simulados verifican oráculos, recuperación y métricas; no estiman la eficacia de un modelo real.
+Live campaigns are deferred by maintainer decision due to lack of budget and
+credentials. No automatic run is scheduled when quotas reset. Mock providers
+verify oracles, recovery, and metrics; they do not estimate real model
+effectiveness.
 
-Ambos runners aceptan `--checkpoint` y guardan cada tarea/condición terminada. La condición en curso se repite si el proceso falla dentro de ella. No existe recuperación a mitad de una respuesta del proveedor. Repetir el mismo comando conserva las condiciones terminadas, sus intentos y sus diagnósticos. Cambios en corpus, revisión/árbol, modelo, endpoint o parámetros invalidan el checkpoint. No mezclar puntos de control de revisión 2 con la revisión 3 del oráculo de imports.
+Both runners accept `--checkpoint` and save each finished task/condition. An
+in-progress condition is retried if the process fails midway. There is no
+mid-response recovery from the provider. Re-running the same command preserves
+finished conditions, attempts, and diagnostics. Changes to corpus, Git
+revision/working tree, model, endpoint, or parameters invalidate the checkpoint.
+Do not mix revision 2 checkpoints with import-oracle revision 3.
 
-OpenRouter admite exclusivamente IDs terminados en `:free`. Un error diario `free-models-per-day` detiene la corrida sin reintentos; los límites transitorios mantienen backoff. No hay fallback a modelos de pago. Las credenciales no se guardan en checkpoints.
+OpenRouter accepts only model IDs ending in `:free`. A daily
+`free-models-per-day` error stops the run without retries; transient limits use
+backoff. There is no fallback to paid models. Credentials are never written to
+checkpoints.
 
-La suite `import-style` tiene tres tareas (suma, producto y máximo), con casos de entrada diferentes por tarea. A requiere importación por namespace y B importación selectiva. El oráculo comprueba las declaraciones reales del AST. La suite `default` mide contexto semántico sobre seis tareas. `--interactive-tools` mide consultas elegidas por el modelo; ninguna de estas opciones implementa todavía la comparación específica de `patch --symbol`.
+The `import-style` suite has three tasks (sum, product, and max), with distinct
+input cases per task. Condition A requires namespace imports and Condition B
+requires selective imports. The oracle checks the actual AST declarations. The
+`default` suite measures semantic context across six tasks. `--interactive-tools`
+measures model-selected queries; none of these options yet implement a
+dedicated comparison for `patch --symbol`.
 
-Para validar el protocolo localmente, sin contactar servicios:
+To validate the protocol locally without contacting external services:
 
     python3 -m pytest -q bench/ai_eval/tests/
     python3 bench/ai_eval/run_eval.py --provider=mock --checkpoint=/tmp/mock30.checkpoint.json --output=/tmp/mock30.json
     python3 bench/ai_eval/ab_cohort.py --provider=mock --suite=import-style --repetitions=3 --checkpoint=/tmp/mock-imports.checkpoint.json --output=/tmp/mock-imports.json
 
-Las respuestas de fallback del mock no resuelven el corpus completo; sus tasas no representan la calidad de Wysna ni de un modelo.
+Mock fallback responses do not solve the full corpus; their pass rates do not
+represent the quality of Wysna or of any model.

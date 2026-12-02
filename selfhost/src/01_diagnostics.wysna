@@ -244,7 +244,6 @@ fn diag_out_path() -> str {
     }
     return ""
 }
-
 fn diag_write_output(payload: str) -> unit {
     let out = diag_out_path()
     if out != "" {
@@ -256,7 +255,6 @@ fn diag_write_output(payload: str) -> unit {
     }
     print(payload)
 }
-
 fn diag_read_snippet_source(file: str) -> str {
     let raw = args()
     let mut i = 1
@@ -377,6 +375,34 @@ fn diag_emit_and_exit_full(file: str, code: str, line: int, col: int, msg: str, 
     }])
 }
 
+fn diag_has(h: str, needle: str) -> bool {
+    let m = len(needle)
+    for i in 0..(len(h) - m + 1) { if slice(h, i, i + m) == needle { return true } }
+    return m == 0
+}
+fn diag_help_field(d: str) -> str {
+    for i in 0..(len(d) - 8) { if slice(d, i, i + 8) == "\"help\":\"" {
+        let mut k = i + 8
+        let mut out: list[str] = []
+        while k < len(d) and ord(d[k]) != 34 {
+            if ord(d[k]) == 92 and k + 1 < len(d) { out.append(d[k + 1]) k = k + 2 } else { out.append(d[k]) k = k + 1 }
+        }
+        return join_strings(out, "")
+    } }
+    return ""
+}
+fn diag_human_help(code: str, msg: str, data_json: str) -> str {
+    let h = diag_help_field(data_json)
+    if h != "" { return h }
+    if code == "W0001" or code == "W0006" { return "Check for missing delimiters ('}', ')', ']') or unexpected tokens nearby." } elif code == "W1002" { return "Rename or remove the duplicate declaration in this scope." } elif code == "W1003" { return "Check the module path ('std/...' or local path) and ensure there are no circular imports." }
+    if code == "W1001" { if diag_has(msg, "ambiguous enum") { return "Qualify the enum variant with its enum name, e.g. MyEnum.Variant." } elif diag_has(msg, "unknown module") { return "Check the module path ('std/...' for stdlib or verify the local path)." } elif diag_has(msg, "unknown type") { return "Declare the type, qualify imported module types with their alias (e.g. 'json.JsonError'), or import with 'from \"...\" use { Type }'." } elif diag_has(msg, "unknown identifier") { return "Declare the binding with 'let'/'let mut', define the function, or import it." } }
+    if code == "W2001" { if diag_has(msg, "'int'") and diag_has(msg, "'float'") { return "Convert explicitly using int(...) or float(...) before mixing int and float." } elif diag_has(msg, "expected 'str'") { return "Convert the value to a string with str(...)." } elif diag_has(msg, "expected 'u8'") and diag_has(msg, "found 'int'") { return "Use an integer literal in 0..255 with a u8 type context, or narrow checked with 'u8(x) ?? 0'." } elif diag_has(msg, "binary operand types") { return "Operands must have matching types; convert explicitly with int(...), float(...), or str(...)." } }
+    if (code == "W2003" or code == "W3001") and diag_has(msg, "immutable") { return "Declare the variable as 'let mut ...' if it needs to be reassigned." } elif code == "W2003" and (diag_has(msg, "exhaustive") or diag_has(msg, "Non-exhaustive")) { return "Handle every variant or add a fallback '_ =>' arm." }
+    if code == "W3002" and diag_has(msg, "unknown member") { return "Verify the field or method name on the receiver type, or run 'wysna inspect'." } elif code == "W2004" and diag_has(msg, " ! ") { return "Wrap error values with Err(...) or propagate with '?'." }
+    if code == "W2006" { if diag_has(msg, "coalesce") { if diag_has(msg, " ! ") { return "'??' only unwraps optionals ('T?'). For a Result ('T ! E'), use 'expr else err { fallback }' for a default value or 'expr?' to propagate the error." } return "The '??' operator requires an optional 'T?' on the left-hand side." } return "Use '?' inside a function returning a compatible 'T?' or 'T ! E', or handle locally with 'else err { ... }'." } elif code == "W2002" { return "Check the function signature for expected argument count." } elif code == "W2005" { return "Provide the payload argument(s) expected by this enum variant." } elif code == "W2007" { return "Provide every required struct field in the literal." } elif code == "W2009" { return "Add an explicit type annotation so the compiler can resolve the type." }
+    return ""
+}
+
 fn diag_emit_all_and_exit(diags: list[CollectedDiag]) -> unit {
     if len(diags) == 0 { exit(1) }
     let mode = diag_cli_json_mode()
@@ -389,6 +415,8 @@ fn diag_emit_all_and_exit(diags: list[CollectedDiag]) -> unit {
             eprint("[" + d.code + "] " + d.file + ":" + str(d.line) + ":" + str(d.col) + " - " + d.msg)
             let excerpt = diag_render_source_excerpt(src, d.line, d.col)
             if excerpt != "" { eprint(excerpt) }
+            let help_text = diag_human_help(d.code, d.msg, d.data)
+            if help_text != "" { eprint("  help: " + help_text) }
         }
         exit(1)
     }
@@ -417,6 +445,6 @@ fn diag_emit_all_and_exit(diags: list[CollectedDiag]) -> unit {
     let cmd = diag_cli_command()
     let first_code = diags[0].code
     let status = if first_code == "W5002" { "usage_error" } elif first_code == "W5003" or first_code == "W5004" { "toolchain_error" } else { "diagnostic_error" }
-    diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, "", "", "[]"))
+    let sf = if cmd == "check" and status != "usage_error" { safety_unchecked_check_json() } else { "" } diag_write_output(diag_tool_envelope_json(cmd, status, 1, joined, if sf != "" { "safety_facts" } else { "" }, sf, "[]"))
     exit(1)
 }

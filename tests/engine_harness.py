@@ -42,6 +42,7 @@ def corpus_paths():
     """Phase D public corpus. Expansion fixtures live under dedicated directories."""
     positives = sorted((ROOT / 'tests/runtime').glob('*.wysna'))
     positives += sorted((ROOT / 'examples').glob('*.wysna'))
+    positives += sorted((ROOT / 'examples/basics').glob('*.wysna'))
     positives += sorted((ROOT / 'tests/modules').glob('*/main.wysna'))
     for directory in ('functions', 'stdlib', 'regressions'):
         positives += sorted(path for path in (ROOT / 'tests' / directory).rglob('*.wysna')

@@ -4,9 +4,9 @@
 
 # Wysna
 
-**A general-purpose compiled programming language built for humans and AI agents.**
+**A general-purpose compiled programming language built for deterministic software, automation, and AI systems.**
 
-Wysna is statically typed and compiles via ANSI C99 and WebAssembly into fast standalone binaries with deterministic ARC + Copy-on-Write memory safety and zero GC pauses. Built for everyday general-purpose software — CLI applications, backend services, automation workflows, data processing, and shared browser/WASM logic — its compiler also lets AI agents query code by symbol or byte span, read structured diagnostics, and verify multi-file edits before writing them to disk.
+Wysna is statically typed and compiles via its self-hosted compiler and bundled native toolchain into fast standalone executables and WebAssembly modules (`--target=web` / `--target=wasi`) with deterministic ARC + Copy-on-Write memory safety, zero garbage-collection pauses, and ~90–165 KiB binaries. Designed as an everyday general-purpose language for CLI tools, backend services, data pipelines, automation workflows, and AI systems, Wysna provides first-class contracts (`requires`/`ensures`), capability auditing (`explain`/`--sandbox`), architectural boundary enforcement (`W6101`), and symbol-level agent tooling (`graph`, `patch`, `mcp`, `lsp`).
 
 [Official website](https://wysna.wysofia.com/) · [Releases](https://github.com/WashingtonYandun/Wysna/releases/latest) · [First project](#first-project) · [Documentation](docs/README.md)
 
@@ -43,7 +43,7 @@ Or download standalone graphical installers (`.exe`, `.pkg`, `.deb`, `.rpm`) and
 
 Confirm installation in any new terminal with `wysna --version`.
 
-The examples in this README target **Wysna 1.1.0**.
+The examples in this README target **Wysna 1.2.0**.
 
 <a id="first-project"></a>
 
@@ -96,19 +96,20 @@ To enforce architectural boundaries, assign roles to classes via typed attribute
 
 `wysna.toml` declares targets, dependencies, and test suites. The native SDK packs local archives, pins them by SHA-256, and restores them offline from a cache. Use `wysna.lock` with `--frozen` to verify deterministic resolution. See [Projects](docs/PROJECTS.md).
 
-- [Operations audit](examples/wysofia-ops/README.md) validates JSON events and builds reports, with an optional SQLite target.
+- [Operations audit](examples/audit-ops/README.md) validates JSON telemetry batches, enforces static capability policies (`wysna check --deny=filesystem.read --output-format=json-v1`), and builds operational reports (`make demo` / `./tools/demo_audit_ops.sh`).
 - [Automation sync](examples/automation-sync/README.md) fetches a bounded batch and imports records into SQLite inside a transaction.
 - [Shared quote app](examples/shared-browser-app/README.md) shares a validation rule across CLI, server, and browser targets.
 - [Architecture contracts](examples/architecture/wysna.toml) checks direct dependency constraints across controller, service, and repository layers.
+- [Language basics](examples/basics/01_hello_world.wysna) walks through core syntax, CoW value semantics, enums, error unions, UTF-8, and OOP polymorphism.
 
 ## Language status
 
-**Wysna 1.1.0** is stable. It includes pure value semantics (`struct`, `list`, `dict`), deterministic ARC + Copy-on-Write, contracts (`requires`/`ensures`), typed error unions (`T ! E`), pattern matching, generics, and stackless `async`/`await`. The Native SDK ships the self-hosted compiler written in Wysna (`native-core-v1`) alongside a bundled Zig C99/WASI toolchain, while Seed provides the reference interpreter, interactive REPL, and browser-library builds. Review platform scope and capability limits before selecting a deployment target: [Architecture](docs/COMPILER_ARCHITECTURE.md) · [Engine parity](docs/ENGINE_PARITY_MATRIX.md) · [Known limits](docs/KNOWN_LIMITS.md) · [Effects](docs/EFFECTS.md).
+**Wysna 1.2.0** is stable. It includes pure value semantics (`struct`, `list`, `dict`), deterministic ARC + Copy-on-Write, contracts (`requires`/`ensures`), typed error unions (`T ! E`), pattern matching, generics, and stackless `async`/`await`. The Native SDK ships the self-hosted compiler written in Wysna (`native-core-v1`) alongside a bundled native/WASM Zig toolchain (using C99 only as an internal portable lowering target — zero host C setup or Python required), while Seed provides the reference interpreter, interactive REPL, and browser-library builds. Review platform scope and capability limits before selecting a deployment target: [Architecture](docs/COMPILER_ARCHITECTURE.md) · [Engine parity](docs/ENGINE_PARITY_MATRIX.md) · [Known limits](docs/KNOWN_LIMITS.md) · [Effects](docs/EFFECTS.md).
 
 ## Documentation and contributing
 
 - [Official handbook (EN / ES)](https://wysna.wysofia.com/) · [Language specification](SPEC.md) · [Standard library](docs/STDLIB.md)
-- [AI agent guide](docs/AI_AGENT_GUIDE.md) · [Changelog](CHANGELOG.md)
+- [Benchmarks (8 languages & AI)](docs/BENCHMARKS.md) · [AI agent guide](docs/AI_AGENT_GUIDE.md) · [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
 Wysna is distributed under the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for attributions.

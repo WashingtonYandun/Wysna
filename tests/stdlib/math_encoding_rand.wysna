@@ -1,0 +1,61 @@
+import "std/math" as math
+import "std/encoding" as enc
+import "std/rand" as rand
+
+# Math checks (deterministic IEEE-754 & integer helpers)
+print(math.abs_int(-42), math.min_int(3, -1), math.max_int(3, -1), math.clamp_int(15, 0, 10))
+print(int(math.round(2.5)), int(math.round(-2.5)), int(math.floor(3.9)), int(math.ceil(-3.2)), int(math.trunc(-3.9)))
+print(int(math.round(math.sqrt(144.0) * 100.0)), int(math.round(math.pow(2.0, 10.0))))
+print(int(math.round(math.sin(math.PI / 2.0) * 1000.0)), int(math.round(math.cos(0.0) * 1000.0)))
+print(int(math.round(math.atan2(1.0, 1.0) * 1000.0)), int(math.round(math.hypot(3.0, 4.0))))
+print(int(math.round(math.log(math.E) * 1000.0)), int(math.round(math.log2(1024.0))), int(math.round(math.log10(1000.0))))
+print(int(math.round(math.exp(0.0) * 100.0)), int(math.round(math.fmod(7.5, 2.0) * 10.0)))
+print(math.is_nan(math.NAN), math.is_inf(math.INF), math.is_finite(math.PI), math.is_finite(math.INF))
+print(int(math.round(math.clamp(5.5, 0.0, 3.0) * 10.0)), int(math.round(math.to_degrees(math.PI))))
+
+# Encoding checks
+let b64 = enc.base64_encode_str("Hello, Wysna!")
+let b64_dec = enc.base64_decode_str(b64) else err { "ERR" }
+let b64u = enc.base64url_encode([251, 255, 191])
+let b64u_dec = enc.base64url_decode(b64u) else err { [] }
+let hx = enc.hex_encode_str("AB!")
+let hx_dec = enc.hex_decode_str("414221") else err { "ERR" }
+let ue = enc.url_encode("a b/c?x=1&é")
+let ud = enc.url_decode(ue) else err { "ERR" }
+print(b64, b64_dec, b64u, b64u_dec, hx, hx_dec)
+print(ue, ud)
+
+let bad_b64 = match enc.base64_decode("abc") {
+    Ok(_) => "ok",
+    Err(e) => e.codec + ":" + str(e.position),
+}
+let bad_hex = match enc.hex_decode("zz") {
+    Ok(_) => "ok",
+    Err(e) => e.codec + ":" + str(e.position),
+}
+let bad_url = match enc.url_decode("%2G") {
+    Ok(_) => "ok",
+    Err(e) => e.codec + ":" + str(e.position),
+}
+print(bad_b64, bad_hex, bad_url)
+
+# Deterministic PRNG checks
+let g1 = rand.rng(1337)
+let g2 = rand.rng(1337)
+let mut seq1: list[int] = []
+let mut seq2: list[int] = []
+for _i in 0..5 {
+    seq1.append(g1.int_range(10, 100) else err { -1 })
+    seq2.append(g2.int_range(10, 100) else err { -1 })
+}
+print(seq1 == seq2, len(seq1), seq1[0] >= 10 and seq1[0] < 100)
+let f0 = g1.float01()
+print(f0 >= 0.0 and f0 < 1.0)
+let shuf = g1.shuffle[int]([1, 2, 3, 4, 5])
+let picked = g1.choice[int](shuf) else err { -1 }
+print(len(shuf), picked >= 1 and picked <= 5)
+let bad_range = match g1.int_range(5, 5) {
+    Ok(_) => "ok",
+    Err(e) => e.message,
+}
+print(bad_range)

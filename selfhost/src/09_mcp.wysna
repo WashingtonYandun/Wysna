@@ -203,6 +203,54 @@ fn mcp_exec_simple_source_tool(state: McpServerState, cmd: str, arguments: LspJs
     return ["0", sub[1]]
 }
 
+fn mcp_validate_cap_list(caps: list[str]) -> str {
+    let valid = [
+        "arguments", "clock", "environment", "filesystem.read", "filesystem.write",
+        "native-ffi", "network", "process-control", "processes", "stdio"
+    ]
+    let mut seen: list[str] = []
+    for item in caps {
+        if item == "" { return "capability lists must be comma-separated names" }
+        let mut is_valid = false
+        for v in valid { if v == item { is_valid = true break } }
+        if not is_valid { return "unknown capability: " + item }
+        for s in seen { if s == item { return "capability lists must not repeat names" } }
+        seen.append(item)
+    }
+    return ""
+}
+
+fn mcp_tool_check(state: McpServerState, arguments: LspJson) -> list[str] {
+    let has_allow = lsp_json_has(arguments, "allow_capabilities") and lsp_json_get(arguments, "allow_capabilities").kind != "null"
+    let has_deny = lsp_json_has(arguments, "deny_capabilities") and lsp_json_get(arguments, "deny_capabilities").kind != "null"
+    if has_allow and has_deny {
+        return mcp_tool_err("allow_capabilities and deny_capabilities cannot be combined")
+    }
+    let mut extra_flags: list[str] = []
+    if has_allow or has_deny {
+        let key = if has_allow { "allow_capabilities" } else { "deny_capabilities" }
+        let flag = if has_allow { "--allow" } else { "--deny" }
+        let arr = lsp_json_get(arguments, key)
+        if arr.kind != "array" or len(arr.items) == 0 {
+            return mcp_tool_err("'" + key + "' must be a non-empty array of capability names")
+        }
+        let mut caps: list[str] = []
+        for item in arr.items {
+            if item.kind != "str" {
+                return mcp_tool_err("'" + key + "' entries must be strings")
+            }
+            caps.append(item.str_val)
+        }
+        let cap_err = mcp_validate_cap_list(caps)
+        if cap_err != "" {
+            return mcp_tool_err(cap_err)
+        }
+        extra_flags.append(flag)
+        extra_flags.append(join_strings(caps, ","))
+    }
+    return mcp_exec_simple_source_tool(state, "check", arguments, extra_flags)
+}
+
 fn mcp_tool_fmt(state: McpServerState, arguments: LspJson) -> list[str] {
     let rs = mcp_resolve_source(state, arguments)
     if rs[0] != "1" { return mcp_tool_err(rs[1]) }
@@ -465,6 +513,8 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
         if (lsp_json_has(arguments, "path") and lsp_json_get(arguments, "path").kind != "null") or
            (lsp_json_has(arguments, "symbol") and lsp_json_get(arguments, "symbol").kind != "null") or
            (lsp_json_has(arguments, "replacement") and lsp_json_get(arguments, "replacement").kind != "null") or
+           (lsp_json_has(arguments, "old_text") and lsp_json_get(arguments, "old_text").kind != "null") or
+           (lsp_json_has(arguments, "new_text") and lsp_json_get(arguments, "new_text").kind != "null") or
            (lsp_json_has(arguments, "expect_graph_hash") and lsp_json_get(arguments, "expect_graph_hash").kind != "null") {
             return mcp_tool_err("workspace 'wysna_patch' cannot combine single-symbol options with 'manifest'/'edits'")
         }
@@ -494,8 +544,24 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
     let path_v = lsp_json_get(arguments, "path")
     let sym_v = lsp_json_get(arguments, "symbol")
     let rep_v = lsp_json_get(arguments, "replacement")
-    if path_v.kind != "str" or path_v.str_val == "" or sym_v.kind != "str" or sym_v.str_val == "" or rep_v.kind != "str" or rep_v.str_val == "" {
-        return mcp_tool_err("'wysna_patch' requires 'path', 'symbol', and 'replacement'")
+    let old_v = lsp_json_get(arguments, "old_text")
+    let new_v = lsp_json_get(arguments, "new_text")
+    let has_rep = lsp_json_has(arguments, "replacement") and rep_v.kind != "null"
+    let has_old = lsp_json_has(arguments, "old_text") and old_v.kind != "null"
+    let has_new = lsp_json_has(arguments, "new_text") and new_v.kind != "null"
+    let has_surgical = has_old or has_new
+    if path_v.kind != "str" or path_v.str_val == "" or sym_v.kind != "str" or sym_v.str_val == "" {
+        return mcp_tool_err("'wysna_patch' requires 'path' and 'symbol'")
+    }
+    if has_rep and has_surgical {
+        return mcp_tool_err("'wysna_patch' cannot combine 'replacement' with 'old_text'/'new_text'")
+    }
+    if has_surgical {
+        if old_v.kind != "str" or old_v.str_val == "" or new_v.kind != "str" {
+            return mcp_tool_err("'wysna_patch' surgical mode requires non-empty string 'old_text' and string 'new_text'")
+        }
+    } elif not has_rep or rep_v.kind != "str" or rep_v.str_val == "" {
+        return mcp_tool_err("'wysna_patch' requires 'replacement' or ('old_text' and 'new_text')")
     }
     let confined = mcp_confine_path(state.root, path_v.str_val)
     if confined[0] != "1" { return mcp_tool_err(confined[1]) }
@@ -503,11 +569,33 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
     let _chk = read_file(resolved) else err {
         return mcp_tool_err("cannot read file: " + resolved)
     }
-    let tmp_rep = mcp_next_tmp(state, "wysna_mcp_rep", ".wysna")
-    write_file(tmp_rep, rep_v.str_val) else _err {
-        return mcp_tool_err("failed writing patch replacement temp file")
+    let mut tmp_rep = ""
+    let mut tmp_old = ""
+    let mut tmp_new = ""
+    let mut argv: list[str] = ["patch", resolved, "--symbol", sym_v.str_val]
+    if has_surgical {
+        tmp_old = mcp_next_tmp(state, "wysna_mcp_old", ".wysna")
+        write_file(tmp_old, old_v.str_val) else _err {
+            return mcp_tool_err("failed writing patch old_text temp file")
+        }
+        tmp_new = mcp_next_tmp(state, "wysna_mcp_new", ".wysna")
+        write_file(tmp_new, new_v.str_val) else _err {
+            lsp_remove_file(tmp_old)
+            return mcp_tool_err("failed writing patch new_text temp file")
+        }
+        argv.append("--old-file")
+        argv.append(tmp_old)
+        argv.append("--new-file")
+        argv.append(tmp_new)
+    } else {
+        tmp_rep = mcp_next_tmp(state, "wysna_mcp_rep", ".wysna")
+        write_file(tmp_rep, rep_v.str_val) else _err {
+            return mcp_tool_err("failed writing patch replacement temp file")
+        }
+        argv.append("--with-file")
+        argv.append(tmp_rep)
     }
-    let mut argv: list[str] = ["patch", resolved, "--symbol", sym_v.str_val, "--with-file", tmp_rep, "--output-format=json-v1"]
+    argv.append("--output-format=json-v1")
     let hash_v = lsp_json_get(arguments, "expect_graph_hash")
     if hash_v.kind == "str" and hash_v.str_val != "" {
         argv.append("--expect-graph-hash")
@@ -515,7 +603,9 @@ fn mcp_tool_patch(state: McpServerState, arguments: LspJson) -> list[str] {
     }
     if lsp_json_bool(arguments, "apply", false) { argv.append("--apply") }
     let sub = mcp_run_subcommand(state, argv)
-    lsp_remove_file(tmp_rep)
+    if tmp_rep != "" { lsp_remove_file(tmp_rep) }
+    if tmp_old != "" { lsp_remove_file(tmp_old) }
+    if tmp_new != "" { lsp_remove_file(tmp_new) }
     if sub[1] == "" { return mcp_tool_err("tool produced no JSON (exit " + sub[0] + ")") }
     return ["0", sub[1]]
 }
@@ -575,7 +665,7 @@ fn mcp_tool_api(state: McpServerState, arguments: LspJson) -> list[str] {
 fn mcp_tools_list_json() -> str {
     let src_or_path = "\"path\":{\"type\":\"string\",\"description\":\"Path to a .wysna file inside the server root.\"},\"source\":{\"type\":\"string\",\"description\":\"Inline Wysna source text (alternative to path).\"}"
     let mut ts: list[str] = []
-    ts.append("{\"name\":\"wysna_check\",\"description\":\"Type-check Wysna code. Returns every independent error with byte spans, expected/found facts and candidate fixes (wysna.tool-result/1).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + "}}}")
+    ts.append("{\"name\":\"wysna_check\",\"description\":\"Type-check Wysna code. Returns every independent error with byte spans, expected/found facts and candidate fixes (wysna.tool-result/1).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"allow_capabilities\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional allowlist of modeled capability names.\"},\"deny_capabilities\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional denylist of modeled capability names.\"}}}}")
     ts.append("{\"name\":\"wysna_fix\",\"description\":\"Compute (and optionally apply) machine-applicable fixes for diagnostics. Returns the corrected source and the diagnostics that remain.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"apply\":{\"type\":\"boolean\",\"description\":\"Write the fix to 'path' (default false).\"},\"include_maybe\":{\"type\":\"boolean\",\"description\":\"Also use heuristic 'maybe' fixes.\"}}}}")
     ts.append("{\"name\":\"wysna_fmt\",\"description\":\"Return the canonical formatting of Wysna code.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + "}}}")
     ts.append("{\"name\":\"wysna_explain\",\"description\":\"Static effect and capability report for a program.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + "}}}")
@@ -584,7 +674,7 @@ fn mcp_tools_list_json() -> str {
     ts.append("{\"name\":\"wysna_capabilities\",\"description\":\"Installed commands, targets and their capability contracts.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}")
     ts.append("{\"name\":\"wysna_graph\",\"description\":\"Compile-time semantic relationship graph (interfaces, classes, usages, calls, blast radius).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"manifest\":{\"type\":\"string\",\"description\":\"Project manifest for an impact or architecture role query.\"},\"role\":{\"type\":\"string\",\"description\":\"Configured architecture role.\"},\"target\":{\"type\":\"string\",\"description\":\"Optional project target for the role query.\"},\"symbol\":{\"type\":\"string\",\"description\":\"Optional symbol name or node ID filter.\"},\"relation\":{\"type\":\"string\",\"description\":\"Optional relation filter: implements|hierarchy|usages|callers|callees|impact.\"}}}}")
     ts.append("{\"name\":\"wysna_inspect\",\"description\":\"Surgical, token-efficient symbol source slice (single or batch), contract, effects, call resolution, and dependency signatures.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" + src_or_path + ",\"symbol\":{\"type\":\"string\",\"description\":\"Symbol name to extract (omit for compact index).\"},\"span\":{\"type\":\"object\",\"description\":\"Read bounded context at a diagnostic span. Requires path and the original source hash.\",\"required\":[\"source_id\",\"source_sha256\",\"start_byte\",\"end_byte\"],\"properties\":{\"source_id\":{\"type\":\"string\"},\"source_sha256\":{\"type\":\"string\"},\"start_byte\":{\"type\":\"integer\",\"minimum\":0},\"end_byte\":{\"type\":\"integer\",\"minimum\":0}}},\"symbols\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Batch list of symbols to extract under one shared max_bytes budget.\"},\"with_deps\":{\"type\":\"boolean\",\"description\":\"Include signatures of referenced types and callees.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Maximum UTF-8 byte budget for returned source/context.\"},\"source_offset\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"UTF-8 byte offset within target symbol source.\"},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Starting index offset when listing symbols.\"}}}}")
-    ts.append("{\"name\":\"wysna_patch\",\"description\":\"Checked declaration-level or multi-file workspace patch (source, symbol, hunks, create, delete) guarded by graph/plan hash and in-memory typecheck.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to a .wysna file inside the server root (single-symbol mode).\"},\"symbol\":{\"type\":\"string\",\"description\":\"Target declaration name or Class.method (single-symbol mode).\"},\"replacement\":{\"type\":\"string\",\"description\":\"Replacement declaration Wysna code (single-symbol mode).\"},\"expect_graph_hash\":{\"type\":\"string\",\"description\":\"Optional optimistic lock graph hash (single-symbol mode).\"},\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root (workspace mode).\"},\"edits\":{\"type\":\"array\",\"description\":\"Array of workspace edit objects ({path, source|symbol+replacement|hunks|create+source|delete}) to check and apply together.\"},\"expect_plan_hash\":{\"type\":\"string\",\"description\":\"Plan hash from preview (required with apply=true in workspace mode).\"},\"discover\":{\"type\":\"boolean\",\"description\":\"Discover tests under tests/ (workspace mode).\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before planning/applying (workspace mode).\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run tests on the staged workspace. Requires --allow-exec.\"},\"apply\":{\"type\":\"boolean\",\"description\":\"Write verified patch to disk (default false).\"}}}}")
+    ts.append("{\"name\":\"wysna_patch\",\"description\":\"Checked declaration-level, surgical in-symbol (--old/--new), or multi-file workspace patch guarded by graph/plan hash and in-memory typecheck.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to a .wysna file inside the server root (single-symbol mode).\"},\"symbol\":{\"type\":\"string\",\"description\":\"Target declaration name or Class.method (single-symbol mode).\"},\"replacement\":{\"type\":\"string\",\"description\":\"Full replacement declaration Wysna code (single-symbol mode).\"},\"old_text\":{\"type\":\"string\",\"description\":\"Exact unique snippet inside target symbol to replace surgically (single-symbol mode).\"},\"new_text\":{\"type\":\"string\",\"description\":\"Replacement text for old_text (empty string allowed; single-symbol mode).\"},\"expect_graph_hash\":{\"type\":\"string\",\"description\":\"Optional optimistic lock graph hash (single-symbol mode).\"},\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root (workspace mode).\"},\"edits\":{\"type\":\"array\",\"description\":\"Array of workspace edit objects ({path, source|symbol+replacement|symbol+old_text+new_text|symbol+hunks|hunks|create+source|delete}) to check and apply together.\"},\"expect_plan_hash\":{\"type\":\"string\",\"description\":\"Plan hash from preview (required with apply=true in workspace mode).\"},\"discover\":{\"type\":\"boolean\",\"description\":\"Discover tests under tests/ (workspace mode).\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before planning/applying (workspace mode).\"},\"test\":{\"type\":\"boolean\",\"description\":\"Run tests on the staged workspace. Requires --allow-exec.\"},\"apply\":{\"type\":\"boolean\",\"description\":\"Write verified patch to disk (default false).\"}}}}")
     ts.append("{\"name\":\"wysna_project_check\",\"description\":\"Static project-wide typecheck across wysna.toml targets and lockfile verification.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root.\"},\"target\":{\"type\":\"string\",\"description\":\"Optional target name from wysna.toml.\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before checking.\"}},\"required\":[\"manifest\"]}}")
     ts.append("{\"name\":\"wysna_project_test\",\"description\":\"List test plans deterministically (list=true) or execute project tests when MCP server was started with --allow-exec.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"manifest\":{\"type\":\"string\",\"description\":\"Path to wysna.toml inside server root.\"},\"list\":{\"type\":\"boolean\",\"description\":\"Return static test plan and plan_hash without executing code.\"},\"discover\":{\"type\":\"boolean\",\"description\":\"Discover test files under tests/.\"},\"frozen\":{\"type\":\"boolean\",\"description\":\"Verify wysna.lock before listing or running tests.\"},\"filter\":{\"type\":\"string\",\"description\":\"Substring filter on test ID/name.\"},\"case\":{\"type\":\"string\",\"description\":\"Run only the specified test case ID.\"},\"expect_plan_hash\":{\"type\":\"string\",\"description\":\"Verify test selection against a previously listed plan_hash.\"}},\"required\":[\"manifest\"]}}")
     ts.append("{\"name\":\"wysna_skills\",\"description\":\"Version-matched concise coding and workflow guides embedded in Wysna.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"description\":\"overview, agent-loop, syntax, graph, patch, contracts, stdlib.\"}}}}")
@@ -609,7 +699,7 @@ fn mcp_handle_tool_call(state: McpServerState, id_raw: str, params: LspJson) -> 
     }
     let mut res: list[str] = ["1", "{}"]
     if name == "wysna_check" {
-        res = mcp_exec_simple_source_tool(state, "check", arguments, [])
+        res = mcp_tool_check(state, arguments)
     } elif name == "wysna_fmt" {
         res = mcp_tool_fmt(state, arguments)
     } elif name == "wysna_explain" {

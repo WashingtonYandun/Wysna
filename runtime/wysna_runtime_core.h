@@ -33,16 +33,39 @@ typedef enum {
     W_POINTER
 } WTag;
 
-struct WVal;
+#define W_RUNTIME_ABI_VERSION 3
+struct WVal {
+    uint64_t bits;
+};
 typedef struct WVal WVal;
+typedef WVal WVal64;
+
+#define WYSNA_LIST_INLINE_CAP 4
 
 typedef struct {
     int32_t refcount;
     int32_t len;
     int32_t cap;
     uint8_t scalar_only;
+    uint8_t flags;
     WVal* data;
+    WVal inline_data[WYSNA_LIST_INLINE_CAP];
 } WListBuf;
+
+static inline bool wysna_list_uses_inline(const WListBuf* b) {
+    return b && b->data == b->inline_data;
+}
+
+static inline void wysna_list_free_data(WListBuf* b) {
+    if (b->data && b->data != b->inline_data) {
+        free(b->data);
+    }
+}
+
+typedef struct {
+    WVal* data;
+    int32_t len;
+} WListScalarView;
 
 typedef struct {
     int32_t refcount;
@@ -54,7 +77,11 @@ typedef struct {
     int32_t bucket_count;
 } WDictBuf;
 
-#define WYSNA_STRUCT_SLAB_CAP 512
+#define WYSNA_STRUCT_SLAB_CAP 2048
+#define WYSNA_ENUM_SLAB_CAP 4096
+#define WYSNA_LIST_SLAB_CAP 2048
+#define W_STRUCT_FLAG_POOLED 1u
+#define W_LIST_FLAG_POOLED 1u
 
 static inline size_t wysna_dict_bucket_bytes(int32_t capacity) {
     return (sizeof(int32_t) + sizeof(uint8_t)) * (size_t)capacity;
@@ -83,6 +110,7 @@ typedef struct {
     const WClassVTable* vtable;
     const char* name;
     int32_t len;
+    uint8_t flags;
     const char** keys;
     WVal* vals;
 } WStructBuf;
@@ -202,6 +230,18 @@ typedef struct WStructSlab {
     int32_t cap;
 } WStructSlab;
 
+typedef struct WEnumSlab {
+    struct WEnumSlab* next;
+    int32_t used;
+    int32_t cap;
+} WEnumSlab;
+
+typedef struct WListSlab {
+    struct WListSlab* next;
+    int32_t used;
+    int32_t cap;
+} WListSlab;
+
 typedef struct WysnaRuntimeContext {
     WStringLiteral* string_literals;
 #ifdef W_STRING_METRICS
@@ -221,6 +261,7 @@ typedef struct WysnaRuntimeContext {
     int64_t cow_allocated_bytes;
     int64_t steps_executed;
     int64_t max_steps;
+    int64_t step_quota_gate;
     int64_t heap_bytes_allocated;
     int64_t max_heap_bytes;
     int64_t active_workers;
@@ -229,6 +270,7 @@ typedef struct WysnaRuntimeContext {
     bool telemetry_initialized;
     bool mem_telemetry_disabled;
     bool multi_threaded;
+    bool cycle_collection_enabled;
     WWeakControl* purple_head;
     int64_t collected_cycles;
     bool collecting_cycles;
@@ -241,10 +283,12 @@ typedef struct WysnaRuntimeContext {
 #endif
     WBoxBuf* box_pool[16];
     int32_t box_pool_len;
-    WEnumBuf* enum_pool[16];
-    int32_t enum_pool_len;
+    WEnumSlab* enum_slabs;
+    WEnumBuf* enum_freelist;
     WStructSlab* struct_slabs;
     WStructBuf* struct_freelist;
+    WListSlab* list_slabs;
+    WListBuf* list_freelist;
 } WysnaRuntimeContext;
 
 WYSNA_RT_FN int64_t wysna_collect_cycles(void);
@@ -353,11 +397,6 @@ static WYSNA_THREAD_LOCAL int32_t wysna_worker_depth = 0;
  * - 0x0001_0000_0000_0000..0xFFF1_0000_0000_0000: IEEE-754 double + WVAL_DOUBLE_OFFSET
  * - 0xFFF2..0xFFFF: 14 distinct 48-bit tag bands (inline int48, SSO 0..6B, strings, heap containers, boxes, ext)
  */
-#define W_RUNTIME_ABI_VERSION 3
-struct WVal {
-    uint64_t bits;
-};
-typedef WVal WVal64;
 
 #define WVAL_DOUBLE_OFFSET    UINT64_C(0x0001000000000000)
 #define WVAL_DOUBLE_MAX_ENC   UINT64_C(0xFFF0000000000000)
@@ -407,6 +446,11 @@ static inline void wysna_runtime_set_position(const char* file, int32_t line, in
 }
 
 static inline void wysna_runtime_push_frame(const char* fn_name, const char* file, int32_t line) {
+#ifdef WYSNA_PROFILE_RELEASE
+    (void)fn_name;
+    (void)file;
+    (void)line;
+#else
     int32_t d = wysna_thread_diagnostics.call_depth;
     if (d >= 0 && d < 64) {
         wysna_thread_diagnostics.call_stack_fn[d] = fn_name;
@@ -414,12 +458,15 @@ static inline void wysna_runtime_push_frame(const char* fn_name, const char* fil
         wysna_thread_diagnostics.call_stack_line[d] = line;
     }
     wysna_thread_diagnostics.call_depth = d + 1;
+#endif
 }
 
 static inline void wysna_runtime_pop_frame(void) {
+#ifndef WYSNA_PROFILE_RELEASE
     if (wysna_thread_diagnostics.call_depth > 0) {
         wysna_thread_diagnostics.call_depth--;
     }
+#endif
 }
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -518,6 +565,7 @@ struct WIntBox {
 struct WEnumBuf {
     int32_t refcount; /* -1 = immortal unit literal, >=1 = heap ARC */
     bool has_payload;
+    uint8_t pooled;
     const char* enum_name;
     const char* variant;
     WVal payload;
@@ -659,9 +707,15 @@ WYSNA_RT_FN void wysna_init_quotas(void) {
             if (val > 0) wysna_runtime_context.max_heap_bytes = val * 1024LL * 1024LL;
         }
     }
+    const char* collect_env = getenv("WYSNA_COLLECT_CYCLES");
+    if (wysna_runtime_context.max_heap_bytes > 0 || (collect_env && strcmp(collect_env, "1") == 0)) {
+        wysna_runtime_context.cycle_collection_enabled = true;
+    }
+    wysna_runtime_context.step_quota_gate =
+        wysna_runtime_context.max_steps > 0 ? wysna_runtime_context.max_steps : -1;
 }
 
-static inline void wysna_step_tick(void) {
+WYSNA_RT_FN void wysna_step_tick_slow(void) {
     if (!wysna_runtime_context.quotas_initialized) wysna_init_quotas();
     if (wysna_runtime_context.max_steps > 0) {
         int64_t steps = wysna_atomic_add_i64(&wysna_runtime_context.steps_executed, 1);
@@ -669,6 +723,12 @@ static inline void wysna_step_tick(void) {
             wysna_runtime_fail("W4004", "Execution step quota exceeded (limit: %" PRId64 " steps)",
                                wysna_runtime_context.max_steps);
         }
+    }
+}
+
+static inline void wysna_step_tick(void) {
+    if (W_UNLIKELY(wysna_runtime_context.step_quota_gate >= 0)) {
+        wysna_step_tick_slow();
     }
 }
 
@@ -756,17 +816,24 @@ WYSNA_RT_FN void wysna_runtime_cleanup_impl(bool verify_live_objects) {
         wysna_runtime_context.box_pool[i] = NULL;
     }
     wysna_runtime_context.box_pool_len = 0;
-    for (int32_t i = 0; i < wysna_runtime_context.enum_pool_len; i++) {
-        free(wysna_runtime_context.enum_pool[i]);
-        wysna_runtime_context.enum_pool[i] = NULL;
+    while (wysna_runtime_context.enum_slabs) {
+        WEnumSlab* next_slab = wysna_runtime_context.enum_slabs->next;
+        free(wysna_runtime_context.enum_slabs);
+        wysna_runtime_context.enum_slabs = next_slab;
     }
-    wysna_runtime_context.enum_pool_len = 0;
+    wysna_runtime_context.enum_freelist = NULL;
     while (wysna_runtime_context.struct_slabs) {
         WStructSlab* next_slab = wysna_runtime_context.struct_slabs->next;
         free(wysna_runtime_context.struct_slabs);
         wysna_runtime_context.struct_slabs = next_slab;
     }
     wysna_runtime_context.struct_freelist = NULL;
+    while (wysna_runtime_context.list_slabs) {
+        WListSlab* next_slab = wysna_runtime_context.list_slabs->next;
+        free(wysna_runtime_context.list_slabs);
+        wysna_runtime_context.list_slabs = next_slab;
+    }
+    wysna_runtime_context.list_freelist = NULL;
     const char* stats_env = getenv("WYSNA_MEM_STATS");
     if (stats_env && strcmp(stats_env, "1") == 0) {
         fprintf(stderr, "[WYSNA_MEM_STATS] alloc=%" PRId64 " free=%" PRId64 " retain=%" PRId64 " release=%" PRId64 " live=%" PRId64 "\n",

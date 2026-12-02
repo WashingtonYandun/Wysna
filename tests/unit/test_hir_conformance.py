@@ -28,7 +28,7 @@ def test_hir_suite() -> None:
     print("Wysna Typed HIR Conformance Suite (SPEC v0.1)")
     print("==================================================")
 
-    test_dirs = ["tests/runtime", "examples"]
+    test_dirs = ["tests/runtime", "examples", "examples/basics"]
     passed = 0
     total = 0
     failures = []

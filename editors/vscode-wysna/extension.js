@@ -97,6 +97,65 @@ function activate(context) {
             vscode.window.showErrorMessage(`Wysna project impact: ${message}`);
         }
     }));
+
+    const safetyOutput = vscode.window.createOutputChannel("Wysna Safety Facts");
+    context.subscriptions.push(safetyOutput, vscode.commands.registerCommand("wysna.checkSafetyFacts", async () => {
+        if (!vscode.workspace.isTrusted) {
+            vscode.window.showInformationMessage("Safety facts check requires a trusted workspace.");
+            return;
+        }
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || editor.document.languageId !== "wysna") {
+            return;
+        }
+        if (editor.document.uri.scheme !== "file") {
+            vscode.window.showInformationMessage("Save the Wysna file before checking safety facts.");
+            return;
+        }
+        const executable = vscode.workspace.getConfiguration("wysna").get("executablePath")
+            || (process.platform === "win32" ? "wysna.exe" : "wysna");
+        const filePath = editor.document.uri.fsPath;
+        let stdoutText = "";
+        try {
+            const { stdout } = await execute(executable, [
+                "check", "--output-format=json-v1", filePath,
+            ], { cwd: path.dirname(filePath), timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
+            stdoutText = stdout;
+        } catch (error) {
+            stdoutText = error.stdout || "";
+            if (!stdoutText) {
+                vscode.window.showErrorMessage(`Wysna check safety facts: ${error.message}`);
+                return;
+            }
+        }
+        try {
+            const envelope = JSON.parse(stdoutText);
+            const facts = envelope.safety_facts;
+            safetyOutput.clear();
+            safetyOutput.appendLine(`File: ${filePath}`);
+            safetyOutput.appendLine(`Status: ${envelope.status}`);
+            if (facts) {
+                safetyOutput.appendLine(`Memory model: ${facts.memory_model}`);
+                safetyOutput.appendLine(`Typechecked: ${facts.checked}`);
+                safetyOutput.appendLine(`Capabilities: ${facts.capabilities.length ? facts.capabilities.join(", ") : "none"}`);
+                safetyOutput.appendLine(`Untrusted externs: ${facts.untrusted_externs.length ? facts.untrusted_externs.join(", ") : "none"}`);
+                safetyOutput.appendLine(`ARC strong cycles: ${facts.arc_cycles}`);
+                safetyOutput.appendLine(`Verified contracts: ${facts.contracts}`);
+                if (facts.policy) {
+                    safetyOutput.appendLine(`Policy (${facts.policy.mode}): passed=${facts.policy.passed}`);
+                }
+            }
+            if (Array.isArray(envelope.diagnostics) && envelope.diagnostics.length > 0) {
+                safetyOutput.appendLine("Diagnostics:");
+                for (const d of envelope.diagnostics) {
+                    safetyOutput.appendLine(`  [${d.code}] (${d.severity}) ${d.message}`);
+                }
+            }
+            safetyOutput.show(true);
+        } catch {
+            vscode.window.showErrorMessage("Wysna check safety facts: compiler did not emit valid JSON output.");
+        }
+    }));
 }
 
 module.exports = { activate };

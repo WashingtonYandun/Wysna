@@ -1,6 +1,6 @@
 # Wysna Language Specification
 
-> **Status:** This specification defines Wysna **1.0.0**. Sections 1–11 describe the normative grammar; sections 12–14 describe implementation contracts.
+> **Status:** This specification defines Wysna **1.1.0**. Sections 1–11 describe the normative grammar; sections 12–14 describe implementation contracts.
 >
 > **Implementations:** `Wysna Seed` is the reference implementation that determines whether a program is valid. `Wysna Compiler` is an independent self-hosted compiler (`native-core-v1`); its supported subset is measured against the public release corpus. The parity matrix documents this boundary in [docs/ENGINE_PARITY_MATRIX.md](docs/ENGINE_PARITY_MATRIX.md).
 >
@@ -96,9 +96,10 @@ process(item)
 ## 4. Type System & Nullability
 
 ### 4.1 Primitive & Built-in Types
-* `int`: 64-bit signed integer.
-* `float`: 64-bit floating point.
+* `int`: 64-bit signed integer (`-9_223_372_036_854_775_808` to `9_223_372_036_854_775_807`).
+* `float`: 64-bit IEEE-754 floating point.
 * `u8`: Unsigned 8-bit integer with range `0..255`. A literal in a `u8` context is checked at compile time. Use `u8(value: int) -> u8?` for computed values and handle `None` when the value falls outside the range. Use `int(value)` for integer arithmetic and `float(value)` for floating-point arithmetic. C FFI uses `uint8_t`. The C99 runtime stores each element of a `list[u8]` in one byte, with a shared list header and copy-on-write semantics.
+* *FFI-only scalar aliases & absent numeric widths:* `int32` and `int64` resolve to `int`, and `double` resolves to `float` strictly for `extern` C FFI signatures; Wysna does not define separate user-facing `i32`, `u32`, `u64`, `i128`, `f32`, or arbitrary-precision `BigInt` numeric types.
 * `bool`: Boolean truth value.
 * `str`: Immutable UTF-8 text with code-point indexing.
 * `unit`: Type indicating the absence of a meaningful value for functions that return nothing.
@@ -255,6 +256,8 @@ Evaluation follows an explicit 14-level precedence hierarchy matching the Pratt 
 | **12** | `??` | Null-coalescing (`a ?? fallback`) | Right |
 | **13** | `=` `+=` `-=` `*=` | Assignment and compound assignments | Right |
 
+> **Intentionally omitted operators:** Wysna has no bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), no increment/decrement (`++`, `--`), no power operator (`**`), no `/=` or `%=` compound assignments, no C ternary (`cond ? a : b` — use `if ... { ... } else { ... }`), no operator overloading, and uses `and` / `or` / `not` instead of `&&` / `||` / `!`. (`|` is reserved exclusively for lambda parameter lists and error union alternatives.)
+
 ### 5.1 Deterministic Left-to-Right Evaluation Order
 Wysna guarantees **strict left-to-right ($L \rightarrow R$) evaluation order** across all composite expressions, independent of target C compiler argument ordering:
 * **Function and Method Calls:** In `foo(a(), b(), c())`, the receiver (if any) is evaluated first, followed by `a()`, `b()`, and `c()` in strict left-to-right order before invoking `foo`.
@@ -298,34 +301,21 @@ Equality is partitioned cleanly along the value vs reference boundary:
 
 ---
 
-### Atributos estáticos de funciones
+### Static Function Attributes
 
-Los atributos integrados son `@deprecated("mensaje")` y `@must_use`. Se aplican
-antes de una función de nivel superior, incluyendo `pub`, genéricos y `async`. No se admiten
-macros, expresiones como argumentos ni ejecución durante la compilación.
+Built-in function attributes are `@deprecated("message")` and `@must_use`. They appear immediately before a top-level function declaration (including `pub`, generics, and `async`). Macros, arbitrary argument expressions, and compile-time evaluation are disallowed.
 
 ```wysna
-@deprecated("usa current")
+@deprecated("use current")
 @must_use
 pub fn old() -> int { 42 }
 ```
 
-`@deprecated` exige un literal de cadena con contenido y emite `W6004` en cada
-llamada directa resuelta estáticamente. `@must_use` no recibe argumentos y emite
-`W6005` si se descarta el resultado, también en colas de bloques o ramas cuyo
-valor se descarta. Asignar, devolver o consumir el valor satisface el atributo.
-Una función síncrona con retorno `unit`, incluida una especialización genérica,
-no admite `@must_use` (`W2001`); una función `async` produce una tarea y sí puede
-usarlo. Los atributos no forman parte del tipo de callbacks: las llamadas
-indirectas no heredan estos diagnósticos. No cambian la ejecución ni el ABI.
+`@deprecated` requires a non-empty string literal and emits `W6004` on every statically resolved direct call. `@must_use` takes no arguments and emits `W6005` when the return value is discarded (including discarded block tails or branch values); assigning, returning, or consuming the result satisfies it. A synchronous function returning `unit` (including generic specializations) cannot use `@must_use` (`W2001`), whereas an `async` function returns a task handle and permits it. Attributes are not part of callback types (indirect calls do not inherit these warnings) and do not alter runtime behavior or the ABI.
 
-Ambos atributos se conservan al formatear y al importar funciones. Los nombres
-desconocidos, argumentos inválidos y destinos distintos de funciones superiores
-se rechazan con `W0006`; repetir un atributo produce `W1002`. Son advertencias
-no bloqueantes, disponibles en CLI JSON y LSP nativo.
+Both attributes are preserved by `wysna fmt` and across imports. Unknown attribute names, invalid arguments, and targets other than top-level functions fail with `W0006`, while duplicate attributes produce `W1002`. These warnings are non-blocking and appear in both JSON CLI output and native LSP diagnostics.
 
-Los usuarios pueden declarar esquemas con `struct` no genéricos y aplicarlos como
-metadatos tipados, sin construir un objeto en ejecución:
+Users may also declare schema structs (non-generic) and attach them as typed metadata attributes without constructing runtime objects:
 
 ```wysna
 pub struct AgentTool { name: str, read_only: bool }
@@ -334,16 +324,7 @@ pub struct AgentTool { name: str, read_only: bool }
 pub fn lookup(id: int) -> int { id }
 ```
 
-Los campos de anotaciones requieren literales `str`, `bool` o `int` (Int64).
-Los argumentos se nombran, pueden reordenarse y deben cubrir exactamente el esquema;
-un esquema vacío admite `@Marker`. No se admiten defaults, valores calculados ni
-esquemas genéricos. Un campo ausente, extra o de tipo incorrecto produce `W2001`;
-repetir campos o anotaciones produce `W1002`. Los esquemas respetan imports y
-visibilidad, incluido `@module.AgentTool(...)`; un nombre sin esquema válido produce
-`W0006`. El uso como metadatos comprueba tipos de campos, sin ejecutar los contratos
-de construcción de instancias del struct. Las anotaciones no conceden capacidades,
-no afirman pureza ni cambian permisos. `api`, `inspect` y `schema` las exponen como
-`attributes: [{name, arguments}]`; su modificación invalida la interfaz pública.
+Annotation fields accept `str`, `bool`, or `int` (Int64) literals. Arguments are named, may appear in any order, and must match the schema completely; an empty struct schema supports `@Marker`. Defaults, computed expressions, and generic schemas are disallowed. Missing, extra, or mistyped fields emit `W2001`; duplicate fields or duplicate annotations produce `W1002`. Schemas respect imports and visibility, including `@module.AgentTool(...)`; unresolved schemas emit `W0006`. Metadata checking validates field types without running struct construction `requires` clauses. Annotations grant no capabilities, assert no purity, and alter no permissions; `api`, `inspect`, and `schema` expose them under `attributes: [{name, arguments}]` (modifying them changes the public interface).
 
 ## 6. Control Flow & Pattern Matching
 
@@ -395,6 +376,11 @@ no afirman pureza ni cambian permisos. `api`, `inspect` y `schema` las exponen c
 
 Loop bindings accept identifiers, `_`, and recursively nested tuple patterns. These patterns must be irrefutable for the iterable's element type. Each identifier in one binding pattern must be unique. For example, `for (number, (text, flag)) in values { ... }` binds a nested tuple element without introducing a runtime match failure.
 
+**Loop & range boundaries:**
+* Only `list[T]` (including integer ranges `a..b` and `a..=b`) and `dict[K, V]` are iterable in `for` loops; `str` (`for c in text`), tuples, custom iterators, and `yield` generators are not supported (iterate strings via `0..len(s)` or `bytes(s)`). Loop binding variables are always immutable.
+* Integer ranges `a..b` and `a..=b` step strictly by `+1` ascending (`start >= end` executes 0 iterations) and enforce a hard runtime bound of **`100_000_000` elements** (`W4003`; `a..=9_223_372_036_854_775_807` also panics `W4003`). Use `while` for loops exceeding 100M iterations, countdowns, or custom step sizes.
+* C-style `for (init; cond; step)`, `do ... while`, infinite `loop`, and labeled `break` / `continue` are intentionally absent; `break` and `continue` always target the innermost enclosing loop.
+
 ### 6.3 Exhaustive `match`
 `match` must be exhaustive when switching on `enum` variants:
 ```wysna
@@ -426,26 +412,15 @@ match tok.kind {
   to the enum of the subject.
 
 
-#### Patrones compuestos y cobertura
+#### Compound Patterns and Coverage
 
-`|` agrupa alternativas de un mismo brazo. Todas deben enlazar los mismos nombres
-con los mismos tipos; la guarda se evalúa una sola vez después de seleccionar la
-primera alternativa que coincide. El sujeto de `match` también se evalúa una sola vez.
-Los patrones se pueden anidar dentro de tuplas, variantes y structs.
+`|` groups alternative patterns in a single arm. All alternatives must bind the exact same variable names with the same types; any guard is evaluated once after matching the first alternative. The `match` scrutinee is also evaluated once, and patterns may nest inside tuples, enum variants, and structs.
 
-`inicio..fin` excluye el extremo final; `inicio..=fin` lo incluye. Los dos extremos
-son constantes enteras de 64 bits, con signo opcional. Los rangos vacíos, invertidos
-o aplicados a otro tipo se rechazan. La cobertura puede combinar intervalos hasta
-cubrir todo `int64`; las guardas no aportan cobertura incondicional.
+`start..end` excludes the end bound while `start..=end` includes it. Both bounds must be 64-bit signed integer constants with optional unary sign; empty, inverted, or non-integer ranges are rejected. Static coverage combines intervals across arms to cover `int64`; guards do not contribute unconditional coverage.
 
-`Point { x: 0 | 1, y }` reconoce campos y enlaza `y`. Un campo omitido requiere `..`,
-por ejemplo `Box[Point] { value: Point { x, .. }, .. }`. La identidad nominal, los
-argumentos genéricos, los campos y sus tipos se verifican antes de generar código.
-No se permiten campos repetidos o desconocidos. Un struct cuyos campos estén
-cubiertos puede tener un `match` exhaustivo sin `_`.
+`Point { x: 0 | 1, y }` matches fields and binds `y`. Omitting fields requires `..`, e.g., `Box[Point] { value: Point { x, .. }, .. }`. Nominal identity, generic arguments, fields, and field types are verified before codegen. Duplicate or unknown fields are rejected, and structs whose covered fields span all possibilities can match exhaustively without `_`.
 
-`W6003` advierte cuando patrones anteriores sin guarda cubren un brazo posterior.
-La advertencia no altera la ejecución ni hace que una guarda aporte cobertura.
+`W6003` warns when earlier unguarded patterns already subsume a later arm; the warning does not alter execution or make guarded arms contribute coverage.
 
 ```wysna
 fn category(value: int) -> str {
@@ -524,15 +499,9 @@ Postfix `?` handles exactly the outer constructor. A second `?` on an optional p
 
 Optional/Option and fallible/Result spellings share canonical type identity. Optional display is payload-transparent; explicit Some values follow the same display policy as sugar. Some(None) differs from None. Implicit conversions do not add/remove nullable depth; use explicit Some for nested optionality. Guarded match arms do not contribute unconditional coverage. Nested variant payload cases must be exhaustive.
 
-Las postcondiciones se ejecutan en retornos exitosos explícitos e implícitos,
-incluido `unit`. En una función que retorna `T ! E`, `result` tiene tipo `T`
-y se enlaza al payload de éxito. Los retornos `Err` se propagan sin ejecutar
-`ensures`. Los predicados falsos producen W4005.
+Postconditions execute on explicit and implicit success returns, including `unit`. In a function returning `T ! E`, `result` has type `T` and binds the success payload; `Err` returns propagate without running `ensures`. False predicates trap with `W4005`.
 
-Las cláusulas `requires` de campos son precondiciones de construcción de structs.
-Se evalúan al crear un valor nuevo o reconstruirlo con spread, después de
-evaluar los campos. La asignación de campos usa las reglas de mutabilidad y
-CoW. Si se necesita validar el valor actualizado, se reconstruye con spread.
+Struct field `requires` clauses act as construction preconditions. They evaluate when constructing a new struct or spreading with `..base` after all fields are evaluated. Direct field mutation uses standard mutability and CoW rules; use spread reconstruction to re-validate updated field invariants.
 
 ## 8. Memory Model: Deterministic Reference Counting + Copy-on-Write
 
@@ -584,24 +553,13 @@ cleanup. Native spawn and parallel pools use OS threads; diagnostic source posit
 and call stacks are thread-local. ARC atomics do not establish general race freedom
 for classes, host handles, globals or arbitrary FFI.
 
-### Contrato de workers de CPU (R1)
+### CPU Worker Contract (R1)
 
-Los callbacks de `std/async.spawn` y de los combinadores paralelos se comprueban
-antes del lowering en Seed y Selfhost. W2014 rechaza clases, interfaces, Weak,
-handles y compuestos que los contienen. W2015 rechaza globals no capturados,
-efectos transitivos, FFI, scheduler, workers anidados y callbacks sin resolver.
-Solo funciones nombradas, lambdas y alias inmutables comprobables cruzan la frontera.
+Callbacks passed to `std/async.spawn` and parallel combinators are validated before lowering in both Seed and Selfhost. `W2014` rejects classes, interfaces, `Weak`, opaque handles, and composites containing them; `W2015` rejects uncaptured globals, transitive effects, FFI, scheduler access, unresolved callbacks, and nested workers. Only checkable named functions, lambdas, and immutable alias bindings cross the worker boundary.
 
-Entradas, capturas y resultados tienen grafos privados, con alias internos
-preservados y profundidad máxima 256. Una asignación ordinaria sigue usando CoW;
-la transferencia entre propietarios necesita copia completa. El mapper de
-`parallel_reduce` es paralelo y el combiner es un fold izquierdo secuencial.
+Inputs, captures, and outputs are copied as private graphs preserving internal aliases up to snapshot depth 256. Ordinary assignments keep using CoW, whereas cross-owner transfers perform full deep copies. `parallel_reduce` runs the mapper in parallel and combines sequentially via left fold.
 
-Un error recuperable `T ! E` es un resultado normal. Un trap W4001–W4005 termina
-la ejecución, incluso con workers activos: C99 aborta sin ejecutar joins de salida;
-el intérprete notifica el fallo fatal a los workers en puntos de evaluación.
-Esto no añade una API pública de cancelación ni permite interrumpir FFI bloqueante.
-El contrato completo y los límites de aislamiento están en [WORKER_SAFETY](docs/WORKER_SAFETY.md).
+A recoverable `T ! E` value returns normally across the worker. A `W4001`-`W4005` trap terminates execution even with active workers: C99 aborts without waiting on exit joins, and the Seed interpreter notifies workers of fatal traps at evaluation points (no public cancellation API or blocking-FFI interruption is implied). See [WORKER_SAFETY](docs/WORKER_SAFETY.md) for the complete isolation specification.
 
 ## 9. Module System
 
@@ -754,9 +712,9 @@ pub import "std/path"
      - **`W6xxx` — Static Lint & Memory-Hygiene Warnings:**
        - `W6001`: Pure expression statement result is discarded (including newline-before-unary-minus hazards).
        - `W6002`: Strong reference cycle between classes can leak under ARC (`LayoutGraph` SCC analysis).
-       - `W6003`: Rama de `match` cubierta por patrones anteriores sin guarda.
-       - `W6004`: Llamada directa a una función marcada `@deprecated`.
-       - `W6005`: Resultado descartado de una función marcada `@must_use`.
+       - `W6003`: Unreachable `match` arm subsumed by earlier unguarded patterns.
+       - `W6004`: Direct call to a `@deprecated` function.
+       - `W6005`: Discarded return value from a `@must_use` function.
    - `wysna check --json <file.wysna>` outputs deterministic machine-readable JSON:
    ```json
    {

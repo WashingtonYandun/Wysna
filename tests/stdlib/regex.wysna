@@ -1,0 +1,30 @@
+import "std/regex" as re
+
+print(re.is_match("^hello\\s+world$", "hello   world") else err { false })
+print(re.is_match("^hello\\s+world$", "hello world!") else err { false })
+
+let found = match (re.find("[a-z]+([0-9]+)", "id=abc123;next") else err { None }) {
+    Some(m) => m.text + "@" + str(m.start) + ":" + str(m.end),
+    None => "none",
+}
+print(found)
+
+let hits = re.find_all("\\d+", "p1=10, p2=250, p3=7") else err { [] }
+let mut nums: list[str] = []
+for h in hits { nums.append(h.text) }
+print(nums)
+
+print(re.replace("foo|bar", "bar and foo", "baz") else err { "" })
+print(re.replace_all("\\s+", "a   b\tc", "-") else err { "" })
+print(re.split("[,;]\\s*", "one, two;three,four") else err { [] })
+print(re.escape("a+b.(c)?"))
+
+# Linear-time NFA check (would hang naive backtracking engines on 30 'a's + missing 'b')
+print(re.is_match("(a+)+b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") else err { true })
+print(re.is_match("(a+)+b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab") else err { false })
+
+let bad_re = match re.compile("[z-a]") {
+    Ok(_) => "ok",
+    Err(e) => e.message,
+}
+print(bad_re)

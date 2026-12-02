@@ -375,6 +375,9 @@ fn sandbox_parse_cap_list(raw: str) -> list[str] {
 }
 
 fn sandbox_is_trusted_host_extern(name: str) -> bool {
+    if len(name) > 16 and slice(name, 0, 16) == "wysna_host_math_" {
+        return name == "wysna_host_math_sqrt" or name == "wysna_host_math_sin" or name == "wysna_host_math_cos" or name == "wysna_host_math_tan" or name == "wysna_host_math_asin" or name == "wysna_host_math_acos" or name == "wysna_host_math_atan" or name == "wysna_host_math_floor" or name == "wysna_host_math_ceil" or name == "wysna_host_math_round" or name == "wysna_host_math_trunc" or name == "wysna_host_math_fabs" or name == "wysna_host_math_log" or name == "wysna_host_math_log2" or name == "wysna_host_math_log10" or name == "wysna_host_math_exp" or name == "wysna_host_math_pow" or name == "wysna_host_math_atan2" or name == "wysna_host_math_hypot" or name == "wysna_host_math_fmod" or name == "wysna_host_math_is_nan" or name == "wysna_host_math_is_inf" or name == "wysna_host_math_is_finite"
+    }
     return name == "wysna_host_buffer_new" or name == "wysna_host_buffer_size" or name == "wysna_host_buffer_get" or name == "wysna_host_buffer_append" or name == "wysna_host_claim" or name == "wysna_host_claim_valid" or name == "wysna_host_borrow" or name == "wysna_host_close" or name == "wysna_host_is_open" or name == "wysna_host_active_handles" or name == "wysna_host_active_bytes" or name == "wysna_host_last_error" or name == "wysna_host_last_error_domain" or name == "wysna_host_fs" or name == "wysna_host_fs_canonical" or name == "wysna_host_file_open" or name == "wysna_host_file_read" or name == "wysna_host_file_write" or name == "wysna_host_http_request" or name == "wysna_host_http_async_start" or name == "wysna_host_http_async_poll" or name == "wysna_host_http_multi_poll" or name == "wysna_host_http_async_finish" or name == "wysna_host_http_async_cancel" or name == "wysna_host_process_run" or name == "wysna_host_process_capture" or name == "wysna_host_monotonic_ms" or name == "wysna_host_wall_ms" or name == "wysna_host_sleep" or name == "wysna_host_stdout_flush" or name == "wysna_host_stdin_read_line" or name == "wysna_host_stdin_read_all" or name == "wysna_host_stdin_read_exact" or name == "wysna_host_stdout_write_raw" or name == "wysna_host_self_executable" or name == "wysna_host_getcwd" or name == "wysna_host_project_path_key" or name == "wysna_host_project_entries" or name == "wysna_host_project_file_sha256" or name == "wysna_host_unicode_normalize" or name == "wysna_host_crypto_sha256" or name == "wysna_host_crypto_hmac_sha256" or name == "wysna_host_crypto_sha512" or name == "wysna_host_crypto_hmac_sha512" or name == "wysna_host_crypto_md5" or name == "wysna_host_crypto_random_bytes" or name == "wysna_host_crypto_constant_time_compare" or name == "wysna_host_crypto_chacha20_poly1305_seal" or name == "wysna_host_crypto_chacha20_poly1305_open"
 }
 
@@ -404,16 +407,60 @@ fn sandbox_caps_for_symbol(name: str) -> list[str] {
     return []
 }
 
-fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list: list[str]) -> str {
-    let mut untrusted: list[str] = []
-    for ext in module.externs {
-        if not sandbox_is_trusted_host_extern(ext.native) {
-            untrusted.append(ext.native)
+struct SafetyModuleFacts {
+    capabilities: list[str],
+    untrusted_externs: list[str],
+    contracts: int,
+}
+
+fn safety_policy_summary_json(mode: str, caps_json: str, has_passed: bool, passed: bool, violations_json: str) -> str {
+    if mode == "" { return "null" }
+    let passed_json = if not has_passed { "null" } elif passed { "true" } else { "false" }
+    return "{\"mode\":" + diag_json_quote(mode) + ",\"capabilities\":" + caps_json + ",\"passed\":" + passed_json + ",\"violations\":" + violations_json + "}"
+}
+
+fn safety_facts_json(checked: bool, caps_json: str, untrusted_json: str, arc_cycles: int, contracts: int, policy_json: str) -> str {
+    let checked_str = if checked { "true" } else { "false" }
+    return "{\"schema_version\":\"wysna.safety-facts/1\",\"memory_model\":\"arc+cow\",\"checked\":" + checked_str + ",\"capabilities\":" + caps_json + ",\"untrusted_externs\":" + untrusted_json + ",\"arc_cycles\":" + str(arc_cycles) + ",\"contracts\":" + str(contracts) + ",\"policy\":" + policy_json + "}"
+}
+
+fn safety_unchecked_check_json() -> str {
+    let clean = diag_clean_cli_args()
+    let mut mode = ""
+    let mut raw = ""
+    let mut i = 1
+    while i < len(clean) {
+        let a = clean[i]
+        if a == "--allow" and i + 1 < len(clean) { mode = "allow" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 8 and slice(a, 0, 8) == "--allow=" { mode = "allow" raw = slice(a, 8, len(a)) i = i + 1 }
+        elif a == "--deny" and i + 1 < len(clean) { mode = "deny" raw = clean[i + 1] i = i + 2 }
+        elif len(a) > 7 and slice(a, 0, 7) == "--deny=" { mode = "deny" raw = slice(a, 7, len(a)) i = i + 1 }
+        else { i = i + 1 }
+    }
+    let mut policy_json = "null"
+    if mode != "" and raw != "" {
+        let mut caps: list[str] = []
+        let mut cur = ""
+        let n = len(raw)
+        let mut valid = true
+        for idx in 0..(n + 1) {
+            let ch = if idx < n { raw[idx] } else { "," }
+            if ch == "," {
+                if cur == "" { valid = false break }
+                caps.append(cur)
+                cur = ""
+            } else {
+                cur = cur + ch
+            }
+        }
+        if valid {
+            policy_json = safety_policy_summary_json(mode, tool_str_list_json(caps), false, false, "[]")
         }
     }
-    if len(untrusted) > 0 {
-        report_error(file, "W5006", 1, 1, "Capability policy cannot allow untrusted foreign declarations: " + join_strings(tool_sort_strings(untrusted), ", "))
-    }
+    return safety_facts_json(false, "[]", "[]", 0, 0, policy_json)
+}
+
+fn sandbox_reachable_capabilities(module: MirModule) -> list[str] {
     let mut reachable: list[str] = []
     let mut queue: list[str] = []
     let mut has_entry = false
@@ -463,8 +510,15 @@ fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list:
             for op in blk.operations {
                 if op.opcode == "runtime" or op.opcode == "foreign" or op.opcode == "call" {
                     let mut sym_name = op.name
+                    let mut is_extern = false
                     for ext in module.externs {
-                        if ext.name == op.name { sym_name = ext.native }
+                        if ext.name == op.name {
+                            sym_name = ext.native
+                            is_extern = true
+                        }
+                    }
+                    if is_extern and not sandbox_is_trusted_host_extern(sym_name) {
+                        if not tool_str_contains(observed, "native-ffi") { observed.append("native-ffi") }
                     }
                     let sym_caps = sandbox_caps_for_symbol(sym_name)
                     for cap in sym_caps {
@@ -474,6 +528,62 @@ fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list:
             }
         }
     }
+    return tool_sort_strings(observed)
+}
+
+fn sandbox_analyze_module(checked: CheckedProgram, module: MirModule) -> SafetyModuleFacts {
+    let mut untrusted: list[str] = []
+    for sig in checked.signatures {
+        if sig.foreign and not sandbox_is_trusted_host_extern(sig.native) {
+            if not tool_str_contains(untrusted, sig.declaration_name) {
+                untrusted.append(sig.declaration_name)
+            }
+        }
+    }
+    let mut contract_keys: list[str] = []
+    for func in module.functions {
+        for blk in func.blocks {
+            for op in blk.operations {
+                if op.opcode == "runtime" and op.name == "wysna_builtin_contract_assert_at" {
+                    let key = module_normalize(op.source.file) + ":" + str(op.source.line) + ":" + str(op.source.col)
+                    if not tool_str_contains(contract_keys, key) {
+                        contract_keys.append(key)
+                    }
+                }
+            }
+        }
+    }
+    return SafetyModuleFacts {
+        capabilities: sandbox_reachable_capabilities(module),
+        untrusted_externs: tool_sort_strings(untrusted),
+        contracts: len(contract_keys),
+    }
+}
+
+fn sandbox_policy_violations(facts: SafetyModuleFacts, mode: str, cap_list: list[str]) -> list[str] {
+    if len(facts.untrusted_externs) > 0 { return ["native-ffi"] }
+    let mut rejected: list[str] = []
+    for cap in facts.capabilities {
+        if mode == "deny" {
+            if tool_str_contains(cap_list, cap) { rejected.append(cap) }
+        } else {
+            if not tool_str_contains(cap_list, cap) { rejected.append(cap) }
+        }
+    }
+    return tool_sort_strings(rejected)
+}
+
+fn sandbox_enforce_and_header(module: MirModule, file: str, mode: str, cap_list: list[str]) -> str {
+    let mut untrusted: list[str] = []
+    for ext in module.externs {
+        if not sandbox_is_trusted_host_extern(ext.native) {
+            untrusted.append(ext.native)
+        }
+    }
+    if len(untrusted) > 0 {
+        report_error(file, "W5006", 1, 1, "Capability policy cannot allow untrusted foreign declarations: " + join_strings(tool_sort_strings(untrusted), ", "))
+    }
+    let observed = sandbox_reachable_capabilities(module)
     let mut rejected: list[str] = []
     for cap in observed {
         if mode == "deny" {

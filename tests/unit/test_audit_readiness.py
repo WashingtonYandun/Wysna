@@ -231,7 +231,7 @@ def test_native_build_reports_independent_compile_and_link_phases():
     with tempfile.TemporaryDirectory(prefix='wysna-build-phases-') as directory:
         binary = Path(directory) / 'program'
         result = subprocess.run([sys.executable, str(ROOT / 'main.py'), 'build', '--stats',
-            str(ROOT / 'examples/01_hello_world.wysna'), '-o', str(binary)], capture_output=True, text=True, timeout=60)
+            str(ROOT / 'examples/basics/01_hello_world.wysna'), '-o', str(binary)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         timings = json.loads(result.stderr)['telemetry']['timing_ms']
         assert timings['c_compile'] > 0 and timings['link'] > 0 and timings['mir'] >= 0 and timings['c_emit'] >= 0

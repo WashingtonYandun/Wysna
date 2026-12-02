@@ -104,7 +104,7 @@ class ProjectResolver:
             cls._validate_module_tree(manifest)
             dependencies = {}
             for alias, path in manifest.dependencies.items():
-                dependency_manifest = ProjectManifest.load(path / "wysna.toml")
+                dependency_manifest = ProjectManifest.load(path / "wysna.toml", host_root=root_manifest.root)
                 dependencies[alias] = visit(dependency_manifest)
             active.pop()
             inputs, content_hash = _hash_files(manifest) if manifest.root != root_manifest.root else ([], "")

@@ -43,6 +43,20 @@ static inline void wysna_cycle_buffer_purple(WWeakControl* ctrl) {
     if (wysna_runtime_context.multi_threaded) wysna_spinlock_release(&wysna_runtime_context.runtime_lock);
 }
 
+static inline WWeakControl* wysna_ensure_weak_control(WStructBuf* st) {
+    if (st->control) return st->control;
+    WWeakControl* control = (WWeakControl*)wysna_alloc_safe(sizeof(WWeakControl));
+    memset(control, 0, sizeof(WWeakControl));
+    control->kind = W_WEAK;
+    control->strong = wysna_rc_load(&st->refcount);
+    control->weak = 1;
+    control->color = W_COLOR_BLACK;
+    control->object = st;
+    wysna_mem_on_alloc();
+    st->control = control;
+    return control;
+}
+
 WYSNA_RT_FN WVal wysna_clone_heap(WVal v) {
     if (wysna_is_immediate(v)) return v;
     uint32_t hi = wysna_hi(v);
@@ -72,10 +86,15 @@ WYSNA_RT_FN WVal wysna_clone_heap(WVal v) {
         }
     } else if (hi == WVAL_HI_OBJECT) {
         WStructBuf* st = wysna_as_struct(v);
-        if (st && st->control) {
-            wysna_check_retain_count(wysna_rc_load(&st->control->strong), "retain/object");
-            wysna_rc_inc(&st->control->strong);
-            st->control->color = W_COLOR_BLACK;
+        if (st) {
+            if (st->control) {
+                wysna_check_retain_count(wysna_rc_load(&st->control->strong), "retain/object");
+                wysna_rc_inc(&st->control->strong);
+                st->control->color = W_COLOR_BLACK;
+            } else {
+                wysna_check_retain_count(wysna_rc_load(&st->refcount), "retain/object");
+                wysna_rc_inc(&st->refcount);
+            }
             wysna_rc_note_retain();
         }
     } else if (hi == WVAL_HI_STRUCT) {
@@ -210,11 +229,12 @@ static inline void wysna_dispose_box(WBoxBuf* bx) {
 static inline void wysna_dispose_enum(WEnumBuf* en) {
     en->refcount = 0;
 #if !defined(WYSNA_HAS_ASAN)
-    if (W_LIKELY(wysna_runtime_context.quotas_initialized &&
-                 !wysna_runtime_context.multi_threaded &&
-                 wysna_runtime_context.max_heap_bytes == 0 &&
-                 wysna_runtime_context.enum_pool_len < 16)) {
-        wysna_runtime_context.enum_pool[wysna_runtime_context.enum_pool_len++] = en;
+    if (W_LIKELY(en->pooled)) {
+        bool mt = wysna_runtime_context.multi_threaded;
+        if (mt) wysna_spinlock_acquire(&wysna_runtime_context.runtime_lock);
+        en->enum_name = (const char*)wysna_runtime_context.enum_freelist;
+        wysna_runtime_context.enum_freelist = en;
+        if (mt) wysna_spinlock_release(&wysna_runtime_context.runtime_lock);
         wysna_mem_on_free();
         return;
     }
@@ -226,7 +246,7 @@ static inline void wysna_dispose_enum(WEnumBuf* en) {
 static inline void wysna_dispose_struct(WStructBuf* st) {
     wysna_rc_store(&st->refcount, -1);
 #if !defined(WYSNA_HAS_ASAN)
-    if (W_LIKELY(st->vtable == (const WClassVTable*)(uintptr_t)1)) {
+    if (W_LIKELY((st->flags & W_STRUCT_FLAG_POOLED) != 0)) {
         bool mt = wysna_runtime_context.multi_threaded;
         if (mt) wysna_spinlock_acquire(&wysna_runtime_context.runtime_lock);
         st->refcount = 0;
@@ -238,6 +258,26 @@ static inline void wysna_dispose_struct(WStructBuf* st) {
     }
 #endif
     free(st);
+    wysna_mem_on_free();
+}
+
+static inline void wysna_dispose_list(WListBuf* b) {
+    wysna_list_free_data(b);
+    b->data = NULL;
+    b->refcount = -1;
+#if !defined(WYSNA_HAS_ASAN)
+    if (W_LIKELY((b->flags & W_LIST_FLAG_POOLED) != 0)) {
+        bool mt = wysna_runtime_context.multi_threaded;
+        if (mt) wysna_spinlock_acquire(&wysna_runtime_context.runtime_lock);
+        b->refcount = 0;
+        b->data = (WVal*)wysna_runtime_context.list_freelist;
+        wysna_runtime_context.list_freelist = b;
+        if (mt) wysna_spinlock_release(&wysna_runtime_context.runtime_lock);
+        wysna_mem_on_free();
+        return;
+    }
+#endif
+    free(b);
     wysna_mem_on_free();
 }
 
@@ -265,10 +305,7 @@ WYSNA_RT_FN void wysna_release_heap(WVal v) {
             if (b->scalar_only) {
                 wysna_rc_note_release();
                 if (wysna_rc_dec(&b->refcount) == 0) {
-                    b->refcount = -1;
-                    free(b->data);
-                    free(b);
-                    wysna_mem_on_free();
+                    wysna_dispose_list(b);
                 }
                 return;
             }
@@ -355,6 +392,40 @@ WYSNA_RT_FN void wysna_release_heap(WVal v) {
                     wysna_rc_note_release();
                     wysna_cycle_buffer_purple(obj->control);
                     return;
+                }
+            } else {
+                wysna_check_refcount(wysna_rc_load(&obj->refcount), "release/object");
+                if (wysna_rc_dec_if_gt1(&obj->refcount)) {
+                    wysna_rc_note_release();
+                    if (W_UNLIKELY(wysna_runtime_context.cycle_collection_enabled)) {
+                        for (int32_t i = 0; i < obj->len; i++) {
+                            if (!wysna_is_leaf(obj->vals[i])) {
+                                wysna_cycle_buffer_purple(wysna_ensure_weak_control(obj));
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+                if (obj->len <= 8) {
+                    bool all_leaf = true;
+                    for (int32_t i = 0; i < obj->len; i++) {
+                        if (!wysna_is_leaf(obj->vals[i])) {
+                            all_leaf = false;
+                            break;
+                        }
+                    }
+                    if (all_leaf) {
+                        wysna_rc_note_release();
+                        if (wysna_rc_dec(&obj->refcount) == 0) {
+                            int32_t len = obj->len;
+                            WVal leaf_vals[8];
+                            for (int32_t i = 0; i < len; i++) leaf_vals[i] = obj->vals[i];
+                            wysna_dispose_struct(obj);
+                            for (int32_t i = 0; i < len; i++) wysna_release(leaf_vals[i]);
+                        }
+                        return;
+                    }
                 }
             }
             break;
@@ -499,33 +570,60 @@ static void wysna_release_graph(WVal v) {
     int32_t count = 0;
     int32_t capacity = 64;
     bool heap_work = false;
+    const bool fast_st = !wysna_runtime_context.multi_threaded && wysna_runtime_context.mem_telemetry_disabled;
 
     work[count++] = v;
     while (count > 0) {
         WVal current = work[--count];
+    dispatch:
         if (wysna_is_immediate(current)) continue;
-        uint32_t hi = wysna_hi(current);
-        if (hi == WVAL_HI_STR_PTR) {
+        switch (wysna_hi(current)) {
+        case WVAL_HI_STR_PTR:
             wysna_release_string(wysna_str_owner(current));
-        } else if (hi == WVAL_HI_LIST) {
+            break;
+        case WVAL_HI_LIST: {
             WListBuf* b = wysna_as_list(current);
-            if (!b) continue;
+            if (!b) break;
+            if (W_LIKELY(fast_st && b->refcount > 0)) {
+                if (--b->refcount == 0) {
+                    if (!b->scalar_only) {
+                        for (int32_t i = 0; i < b->len; i++) {
+                            wysna_release_work_push(&work, &count, &capacity, &heap_work, b->data[i]);
+                        }
+                    }
+                    wysna_list_free_data(b);
+                    b->data = NULL;
+                    b->refcount = -1;
+#if !defined(WYSNA_HAS_ASAN)
+                    if (W_LIKELY((b->flags & W_LIST_FLAG_POOLED) != 0)) {
+                        b->refcount = 0;
+                        b->data = (WVal*)wysna_runtime_context.list_freelist;
+                        wysna_runtime_context.list_freelist = b;
+                    } else {
+                        free(b);
+                    }
+#else
+                    free(b);
+#endif
+                    wysna_mem_on_free();
+                }
+                break;
+            }
             wysna_check_refcount(wysna_rc_load(&b->refcount), "release/list");
             wysna_rc_note_release();
             if (wysna_rc_dec(&b->refcount) == 0) {
-                b->refcount = -1;
                 if (!b->scalar_only) {
                     for (int32_t i = 0; i < b->len; i++) {
                         wysna_release_work_push(&work, &count, &capacity, &heap_work, b->data[i]);
                     }
                 }
-                free(b->data);
-                free(b);
-                wysna_mem_on_free();
+                wysna_dispose_list(b);
             }
-        } else if (hi == WVAL_HI_DICT) {
+            break;
+        }
+        case WVAL_HI_DICT: {
             WDictBuf* d = wysna_as_dict(current);
-            if (!d) continue;
+            if (!d) break;
             wysna_check_refcount(wysna_rc_load(&d->refcount), "release/dict");
             wysna_rc_note_release();
             if (wysna_rc_dec(&d->refcount) == 0) {
@@ -540,30 +638,93 @@ static void wysna_release_graph(WVal v) {
                 free(d);
                 wysna_mem_on_free();
             }
-        } else if (hi == WVAL_HI_OBJECT) {
+            break;
+        }
+        case WVAL_HI_OBJECT: {
             WStructBuf* object = wysna_as_struct(current);
-            if (!object) continue;
+            if (!object) break;
             WWeakControl* control = object->control;
-            wysna_check_refcount(wysna_rc_load(&control->strong), "release/object");
-            wysna_rc_note_release();
-            if (wysna_rc_dec(&control->strong) == 0) {
-                wysna_cycle_unlink(control);
-                control->object = NULL;
-                for (int32_t i = 0; i < object->len; i++) {
-                    wysna_release_work_push(&work, &count, &capacity, &heap_work, object->vals[i]);
+            if (W_LIKELY(fast_st && !control && object->refcount > 0)) {
+                if (--object->refcount > 0) {
+                    if (W_UNLIKELY(wysna_runtime_context.cycle_collection_enabled)) {
+                        for (int32_t i = 0; i < object->len; i++) {
+                            if (!wysna_is_leaf(object->vals[i])) {
+                                wysna_cycle_buffer_purple(wysna_ensure_weak_control(object));
+                                break;
+                            }
+                        }
+                    }
+                    break;
                 }
+                WVal tail = wysna_unit();
+                bool has_tail = false;
+                for (int32_t i = 0; i < object->len; i++) {
+                    WVal child = object->vals[i];
+                    if (wysna_is_immediate(child)) continue;
+                    if (has_tail) {
+                        wysna_release_work_push(&work, &count, &capacity, &heap_work, tail);
+                    }
+                    tail = child;
+                    has_tail = true;
+                }
+                object->refcount = -1;
+#if !defined(WYSNA_HAS_ASAN)
+                if (W_LIKELY((object->flags & W_STRUCT_FLAG_POOLED) != 0)) {
+                    object->refcount = 0;
+                    object->keys = (const char**)wysna_runtime_context.struct_freelist;
+                    wysna_runtime_context.struct_freelist = object;
+                } else {
+                    free(object);
+                }
+#else
                 free(object);
+#endif
                 wysna_mem_on_free();
-                if (wysna_rc_dec(&control->weak) == 0) {
-                    free(control);
-                    wysna_mem_on_free();
+                if (has_tail) {
+                    current = tail;
+                    goto dispatch;
+                }
+                break;
+            }
+            if (control) {
+                wysna_check_refcount(wysna_rc_load(&control->strong), "release/object");
+                wysna_rc_note_release();
+                if (wysna_rc_dec(&control->strong) == 0) {
+                    wysna_cycle_unlink(control);
+                    control->object = NULL;
+                    for (int32_t i = 0; i < object->len; i++) {
+                        wysna_release_work_push(&work, &count, &capacity, &heap_work, object->vals[i]);
+                    }
+                    wysna_dispose_struct(object);
+                    if (wysna_rc_dec(&control->weak) == 0) {
+                        free(control);
+                        wysna_mem_on_free();
+                    }
+                } else {
+                    wysna_cycle_buffer_purple(control);
                 }
             } else {
-                wysna_cycle_buffer_purple(control);
+                wysna_check_refcount(wysna_rc_load(&object->refcount), "release/object");
+                wysna_rc_note_release();
+                if (wysna_rc_dec(&object->refcount) == 0) {
+                    for (int32_t i = 0; i < object->len; i++) {
+                        wysna_release_work_push(&work, &count, &capacity, &heap_work, object->vals[i]);
+                    }
+                    wysna_dispose_struct(object);
+                } else if (W_UNLIKELY(wysna_runtime_context.cycle_collection_enabled)) {
+                    for (int32_t i = 0; i < object->len; i++) {
+                        if (!wysna_is_leaf(object->vals[i])) {
+                            wysna_cycle_buffer_purple(wysna_ensure_weak_control(object));
+                            break;
+                        }
+                    }
+                }
             }
-        } else if (hi == WVAL_HI_STRUCT) {
+            break;
+        }
+        case WVAL_HI_STRUCT: {
             WStructBuf* st = wysna_as_struct(current);
-            if (!st) continue;
+            if (!st) break;
             wysna_check_refcount(wysna_rc_load(&st->refcount), "release/struct_or_object");
             wysna_rc_note_release();
             if (wysna_rc_dec(&st->refcount) == 0) {
@@ -573,9 +734,11 @@ static void wysna_release_graph(WVal v) {
                 }
                 wysna_dispose_struct(st);
             }
-        } else if (hi == WVAL_HI_TUPLE) {
+            break;
+        }
+        case WVAL_HI_TUPLE: {
             WTupleBuf* t = wysna_as_tuple(current);
-            if (!t) continue;
+            if (!t) break;
             wysna_check_refcount(wysna_rc_load(&t->refcount), "release/tuple");
             wysna_rc_note_release();
             if (wysna_rc_dec(&t->refcount) == 0) {
@@ -586,9 +749,12 @@ static void wysna_release_graph(WVal v) {
                 free(t);
                 wysna_mem_on_free();
             }
-        } else if (hi == WVAL_HI_OK || hi == WVAL_HI_ERR) {
+            break;
+        }
+        case WVAL_HI_OK:
+        case WVAL_HI_ERR: {
             WBoxBuf* bx = wysna_as_box(current);
-            if (!bx) continue;
+            if (!bx) break;
             wysna_check_refcount(wysna_rc_load(&bx->refcount), "release/box");
             wysna_rc_note_release();
             if (wysna_rc_dec(&bx->refcount) == 0) {
@@ -596,11 +762,36 @@ static void wysna_release_graph(WVal v) {
                 wysna_dispose_box(bx);
                 wysna_release_work_push(&work, &count, &capacity, &heap_work, inner);
             }
-        } else if (hi == WVAL_HI_ENUM) {
+            break;
+        }
+        case WVAL_HI_ENUM: {
             WEnumBuf* en = wysna_as_enum(current);
-            if (!en) continue;
+            if (!en) break;
+            if (W_LIKELY(fast_st && en->refcount > 0)) {
+                if (--en->refcount == 0) {
+                    bool has_payload = en->has_payload;
+                    WVal inner = en->payload;
+                    en->refcount = 0;
+#if !defined(WYSNA_HAS_ASAN)
+                    if (W_LIKELY(en->pooled)) {
+                        en->enum_name = (const char*)wysna_runtime_context.enum_freelist;
+                        wysna_runtime_context.enum_freelist = en;
+                    } else {
+                        free(en);
+                    }
+#else
+                    free(en);
+#endif
+                    wysna_mem_on_free();
+                    if (has_payload && !wysna_is_immediate(inner)) {
+                        current = inner;
+                        goto dispatch;
+                    }
+                }
+                break;
+            }
             int32_t rc = wysna_rc_load(&en->refcount);
-            if (rc == -1) continue;
+            if (rc == -1) break;
             wysna_check_refcount(rc, "release/enum");
             wysna_rc_note_release();
             if (wysna_rc_dec(&en->refcount) == 0) {
@@ -611,7 +802,9 @@ static void wysna_release_graph(WVal v) {
                     wysna_release_work_push(&work, &count, &capacity, &heap_work, inner);
                 }
             }
-        } else if (hi == WVAL_HI_EXT) {
+            break;
+        }
+        case WVAL_HI_EXT: {
             uint32_t kind = *(const uint32_t*)(uintptr_t)wysna_payload(current);
             if (kind == W_FUNCTION) {
                 WFunctionBuf* fn = (WFunctionBuf*)(uintptr_t)wysna_payload(current);
@@ -628,6 +821,10 @@ static void wysna_release_graph(WVal v) {
             } else {
                 wysna_release_heap(current);
             }
+            break;
+        }
+        default:
+            break;
         }
     }
     if (heap_work) free(work);
@@ -675,22 +872,33 @@ static inline WVal wysna_assign(WVal* dst, WVal owned_src) {
 
 static inline bool wysna_is_none(WVal value) {
     if (value.bits == WVAL_NONE_BITS) return true;
-    WEnumBuf* en = wysna_as_enum(value);
-    return en && strcmp(en->enum_name, "Option") == 0 && strcmp(en->variant, "None") == 0;
+    if (W_LIKELY(wysna_hi(value) != WVAL_HI_ENUM)) return false;
+    WEnumBuf* en = (WEnumBuf*)(uintptr_t)wysna_payload(value);
+    return en && en->variant && en->variant[0] == 'N' && strcmp(en->variant, "None") == 0 &&
+           en->enum_name && en->enum_name[0] == 'O' && strcmp(en->enum_name, "Option") == 0;
 }
 
 static inline WVal wysna_peek_optional(WVal value) {
+    if (W_LIKELY(wysna_hi(value) != WVAL_HI_ENUM)) return value;
     WEnumBuf* en = wysna_as_enum(value);
-    if (en && strcmp(en->enum_name, "Option") == 0 &&
-        strcmp(en->variant, "Some") == 0 && en->has_payload) return en->payload;
+    if (W_LIKELY(en && en->has_payload && en->variant && en->variant[0] == 'S' &&
+                 en->variant[1] == 'o' && en->variant[2] == 'm' && en->variant[3] == 'e' &&
+                 en->variant[4] == '\0' && en->enum_name && en->enum_name[0] == 'O' &&
+                 en->enum_name[1] == 'p' && en->enum_name[2] == 't' && en->enum_name[3] == 'i' &&
+                 en->enum_name[4] == 'o' && en->enum_name[5] == 'n' && en->enum_name[6] == '\0')) {
+        return en->payload;
+    }
     return value;
 }
 
 static inline WVal wysna_unwrap_optional(WVal value) {
+    if (W_LIKELY(wysna_hi(value) != WVAL_HI_ENUM)) return wysna_clone(value);
     WEnumBuf* en = wysna_as_enum(value);
-    if (en && en->enum_name && en->variant &&
-        strcmp(en->enum_name, "Option") == 0 &&
-        strcmp(en->variant, "Some") == 0 && en->has_payload) {
+    if (W_LIKELY(en && en->has_payload && en->variant && en->variant[0] == 'S' &&
+                 en->variant[1] == 'o' && en->variant[2] == 'm' && en->variant[3] == 'e' &&
+                 en->variant[4] == '\0' && en->enum_name && en->enum_name[0] == 'O' &&
+                 en->enum_name[1] == 'p' && en->enum_name[2] == 't' && en->enum_name[3] == 'i' &&
+                 en->enum_name[4] == 'o' && en->enum_name[5] == 'n' && en->enum_name[6] == '\0')) {
         return wysna_clone(en->payload);
     }
     return wysna_clone(value);
@@ -768,6 +976,7 @@ WYSNA_RT_FN void wysna_list_detach(WVal* v) {
     new_b->len = old_b->len;
     new_b->cap = old_b->cap > 0 ? old_b->cap : 4;
     new_b->scalar_only = old_b->scalar_only;
+    new_b->flags = 0;
     size_t element_size = wysna_list_element_size(old_b);
     new_b->data = (WVal*)wysna_alloc_safe(element_size * new_b->cap);
     wysna_mem_on_alloc();
@@ -961,8 +1170,24 @@ WYSNA_RT_FN void wysna_dict_reindex(WDictBuf* dict, int32_t capacity) {
     free(dict->buckets);
     dict->bucket_count = capacity;
     dict->buckets = (int32_t*)wysna_alloc_safe(wysna_dict_bucket_bytes(capacity));
-    memset(wysna_dict_tags(dict), 0, (size_t)capacity);
-    for (int32_t i = 0; i < dict->len; i++) wysna_dict_index_entry(dict, i);
+    uint8_t* tags = wysna_dict_tags(dict);
+    memset(tags, 0, (size_t)capacity);
+    uint32_t mask = (uint32_t)capacity - 1;
+    for (int32_t i = 0; i < dict->len; i++) {
+        WVal k = dict->keys[i];
+        uint64_t full_hash;
+        if (W_LIKELY(wysna_hi(k) == WVAL_HI_INT)) {
+            uint64_t raw = wysna_payload(k);
+            int64_t sv = (int64_t)((raw ^ UINT64_C(0x0000800000000000)) - UINT64_C(0x0000800000000000));
+            full_hash = (UINT64_C(14695981039346656037) ^ (uint64_t)W_INT) ^ wysna_mix64((uint64_t)sv);
+        } else {
+            full_hash = wysna_key_hash_inline(k);
+        }
+        uint32_t slot = (uint32_t)full_hash & mask;
+        while (tags[slot] != 0) slot = (slot + 1) & mask;
+        dict->buckets[slot] = i;
+        tags[slot] = wysna_dict_ctrl_tag(full_hash);
+    }
 }
 WYSNA_RT_FN void wysna_dict_insert_owned(WDictBuf* d, WVal owned_key, WVal owned_val) {
     uint64_t full_hash = 0;
@@ -1052,6 +1277,7 @@ WYSNA_RT_FN void wysna_struct_detach(WVal* v) {
     new_b->vtable = NULL;
     new_b->name = old_b->name;
     new_b->len = old_b->len;
+    new_b->flags = 0;
     if (inline_keys) {
         new_b->keys = (const char**)((char*)new_b + sizeof(WStructBuf));
     } else {
@@ -1286,8 +1512,9 @@ static void wysna_cycle_p1_slot(WVal* slot, void* ctx) {
     WVal v = *slot;
     if (wysna_hi(v) == WVAL_HI_OBJECT) {
         WStructBuf* obj = wysna_as_struct(v);
-        if (obj && obj->control) {
-            wysna_cycle_push_gray(st, obj->control);
+        if (obj) {
+            WWeakControl* ctrl = obj->control ? obj->control : wysna_ensure_weak_control(obj);
+            wysna_cycle_push_gray(st, ctrl);
             return;
         }
     }
@@ -1501,8 +1728,7 @@ WYSNA_RT_FN int64_t wysna_collect_cycles(void) {
                 to_release[rel_count++] = fv;
             }
         }
-        free(obj);
-        wysna_mem_on_free();
+        wysna_dispose_struct(obj);
         WWeakControl* ctrl = whites[i];
         ctrl->color = W_COLOR_BLACK;
         ctrl->strong = 0;

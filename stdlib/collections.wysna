@@ -1,0 +1,262 @@
+import "std/algorithms"
+
+fn str_less(left: str, right: str) -> bool {
+    let limit = if len(left) < len(right) { len(left) } else { len(right) }
+    for index in 0..limit {
+        let lc = ord(left[index])
+        let rc = ord(right[index])
+        if lc != rc { return lc < rc }
+    }
+    return len(left) < len(right)
+}
+
+# O(1) hash-backed string set.
+pub class StrSet {
+    priv items: dict[str, bool]
+
+    pub fn init() {
+        this.items = {}
+    }
+
+    pub fn add(value: str) -> unit {
+        this.items[value] = true
+    }
+
+    pub fn remove(value: str) -> bool {
+        if not this.items.contains(value) { return false }
+        let mut next: dict[str, bool] = {}
+        for k in this.items.keys() {
+            if k != value { next[k] = true }
+        }
+        this.items = next
+        return true
+    }
+
+    pub fn contains(value: str) -> bool {
+        return this.items.contains(value)
+    }
+
+    pub fn size() -> int {
+        return len(this.items)
+    }
+
+    pub fn is_empty() -> bool {
+        return this.items.is_empty()
+    }
+
+    pub fn clear() -> unit {
+        this.items = {}
+    }
+
+    pub fn to_list() -> list[str] {
+        return algorithms.sort[str](this.items.keys(), |a: str, b: str| => str_less(a, b))
+    }
+
+    pub fn union(other: StrSet) -> StrSet {
+        let out = StrSet()
+        for k in this.items.keys() { out.add(k) }
+        for k in other.to_list() { out.add(k) }
+        return out
+    }
+
+    pub fn intersection(other: StrSet) -> StrSet {
+        let out = StrSet()
+        for k in this.items.keys() {
+            if other.contains(k) { out.add(k) }
+        }
+        return out
+    }
+
+    pub fn difference(other: StrSet) -> StrSet {
+        let out = StrSet()
+        for k in this.items.keys() {
+            if not other.contains(k) { out.add(k) }
+        }
+        return out
+    }
+}
+
+# O(1) hash-backed integer set.
+pub class IntSet {
+    priv items: dict[int, bool]
+
+    pub fn init() {
+        this.items = {}
+    }
+
+    pub fn add(value: int) -> unit {
+        this.items[value] = true
+    }
+
+    pub fn remove(value: int) -> bool {
+        if not this.items.contains(value) { return false }
+        let mut next: dict[int, bool] = {}
+        for k in this.items.keys() {
+            if k != value { next[k] = true }
+        }
+        this.items = next
+        return true
+    }
+
+    pub fn contains(value: int) -> bool {
+        return this.items.contains(value)
+    }
+
+    pub fn size() -> int {
+        return len(this.items)
+    }
+
+    pub fn is_empty() -> bool {
+        return this.items.is_empty()
+    }
+
+    pub fn clear() -> unit {
+        this.items = {}
+    }
+
+    pub fn to_list() -> list[int] {
+        return algorithms.sort[int](this.items.keys(), |a: int, b: int| => a < b)
+    }
+
+    pub fn union(other: IntSet) -> IntSet {
+        let out = IntSet()
+        for k in this.items.keys() { out.add(k) }
+        for k in other.to_list() { out.add(k) }
+        return out
+    }
+
+    pub fn intersection(other: IntSet) -> IntSet {
+        let out = IntSet()
+        for k in this.items.keys() {
+            if other.contains(k) { out.add(k) }
+        }
+        return out
+    }
+
+    pub fn difference(other: IntSet) -> IntSet {
+        let out = IntSet()
+        for k in this.items.keys() {
+            if not other.contains(k) { out.add(k) }
+        }
+        return out
+    }
+}
+
+pub fn str_set() -> StrSet { return StrSet() }
+
+pub fn str_set_from(items: list[str]) -> StrSet {
+    let s = StrSet()
+    for item in items { s.add(item) }
+    return s
+}
+
+pub fn int_set() -> IntSet { return IntSet() }
+
+pub fn int_set_from(items: list[int]) -> IntSet {
+    let s = IntSet()
+    for item in items { s.add(item) }
+    return s
+}
+
+pub fn chunk[T](items: list[T], size: int) -> list[list[T]] {
+    let mut out: list[list[T]] = []
+    if size <= 0 { return out }
+    let n = len(items)
+    let mut i = 0
+    while i < n {
+        let mut end = i + size
+        if end > n { end = n }
+        out.append(slice(items, i, end))
+        i = end
+    }
+    return out
+}
+
+pub fn zip[A, B](left: list[A], right: list[B]) -> list[tuple[A, B]] {
+    let limit = if len(left) < len(right) { len(left) } else { len(right) }
+    let mut out: list[tuple[A, B]] = []
+    for i in 0..limit {
+        out.append((left[i], right[i]))
+    }
+    return out
+}
+
+pub fn flatten[T](nested: list[list[T]]) -> list[T] {
+    let mut out: list[T] = []
+    for sub in nested {
+        for item in sub {
+            out.append(item)
+        }
+    }
+    return out
+}
+
+pub fn take[T](items: list[T], count: int) -> list[T] {
+    if count <= 0 {
+        let empty: list[T] = []
+        return empty
+    }
+    let end = if count < len(items) { count } else { len(items) }
+    return slice(items, 0, end)
+}
+
+pub fn drop[T](items: list[T], count: int) -> list[T] {
+    if count <= 0 { return slice(items, 0, len(items)) }
+    if count >= len(items) {
+        let empty: list[T] = []
+        return empty
+    }
+    return slice(items, count, len(items))
+}
+
+pub fn unique[T](items: list[T]) -> list[T] {
+    let mut out: list[T] = []
+    for item in items {
+        if not out.contains(item) {
+            out.append(item)
+        }
+    }
+    return out
+}
+
+pub fn unique_str(items: list[str]) -> list[str] {
+    let mut seen: dict[str, bool] = {}
+    let mut out: list[str] = []
+    for item in items {
+        if not seen.contains(item) {
+            seen[item] = true
+            out.append(item)
+        }
+    }
+    return out
+}
+
+pub fn unique_int(items: list[int]) -> list[int] {
+    let mut seen: dict[int, bool] = {}
+    let mut out: list[int] = []
+    for item in items {
+        if not seen.contains(item) {
+            seen[item] = true
+            out.append(item)
+        }
+    }
+    return out
+}
+
+pub fn frequencies(items: list[str]) -> dict[str, int] {
+    let mut counts: dict[str, int] = {}
+    for item in items {
+        let prev = counts.get(item) else { 0 }
+        counts[item] = prev + 1
+    }
+    return counts
+}
+
+pub fn frequencies_int(items: list[int]) -> dict[int, int] {
+    let mut counts: dict[int, int] = {}
+    for item in items {
+        let prev = counts.get(item) else { 0 }
+        counts[item] = prev + 1
+    }
+    return counts
+}

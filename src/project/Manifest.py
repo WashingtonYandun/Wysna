@@ -167,7 +167,7 @@ class ProjectManifest:
     architecture: ArchitecturePolicy | None = None
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, host_root=None):
         manifest_path = Path(path).expanduser().resolve()
         try:
             raw = manifest_path.read_bytes()
@@ -274,9 +274,53 @@ class ProjectManifest:
         for alias, raw_dependency in raw_dependencies.items():
             if not _NAME.fullmatch(alias):
                 raise ManifestError(f"invalid dependency alias '{alias}'")
-            _keys(raw_dependency, {"path"}, f"dependencies.{alias}")
-            dependency_rel = _safe_relative_path(raw_dependency.get("path"), f"dependencies.{alias}.path")
-            dependency_path = _contained_path(root, dependency_rel, f"dependencies.{alias}.path", require_exists=True)
+            _keys(raw_dependency, {"path", "version", "url", "sha256", "registry"}, f"dependencies.{alias}")
+            raw_path = raw_dependency.get("path")
+            raw_version = raw_dependency.get("version")
+            raw_url = raw_dependency.get("url")
+            raw_sha256 = raw_dependency.get("sha256")
+            raw_registry = raw_dependency.get("registry")
+            if raw_version is not None:
+                ver_s = _required_string(raw_version, f"dependencies.{alias}.version")
+                if not _VERSION.fullmatch(ver_s):
+                    raise ManifestError(f"dependencies.{alias}.version must be an exact semantic version")
+            if raw_sha256 is not None:
+                sha_s = _required_string(raw_sha256, f"dependencies.{alias}.sha256")
+                if not re.fullmatch(r"[0-9a-f]{64}", sha_s):
+                    raise ManifestError(f"dependencies.{alias}.sha256 must be 64 lowercase hexadecimal digits")
+            if raw_url is not None:
+                url_s = _required_string(raw_url, f"dependencies.{alias}.url")
+                if not url_s.startswith(("https://", "http://", "file://")) or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url_s):
+                    raise ManifestError(f"dependencies.{alias}.url must be an https://, http://, or file:// URL without whitespace")
+            if raw_registry is not None:
+                reg_s = _required_string(raw_registry, f"dependencies.{alias}.registry")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in reg_s):
+                    raise ManifestError(f"dependencies.{alias}.registry must be a valid registry string")
+            if raw_path is None:
+                if raw_sha256 is not None:
+                    dependency_rel = f"vendor/{raw_sha256}"
+                elif raw_url is not None or raw_version is not None:
+                    raise ManifestError(f"dependencies.{alias} is not installed; run 'wysna install'")
+                else:
+                    raise ManifestError(f"dependencies.{alias}.path must be a non-empty string")
+            else:
+                dependency_rel = _safe_relative_path(raw_path, f"dependencies.{alias}.path")
+            try:
+                dependency_path = _contained_path(root, dependency_rel, f"dependencies.{alias}.path", require_exists=True)
+            except ManifestError:
+                if host_root is not None and (dependency_rel == "vendor" or dependency_rel.startswith("vendor/")):
+                    try:
+                        dependency_path = _contained_path(host_root, dependency_rel, f"dependencies.{alias}.path", require_exists=True)
+                    except ManifestError:
+                        dependency_path = None
+                else:
+                    dependency_path = None
+                if dependency_path is None:
+                    if raw_url is not None or raw_version is not None or raw_sha256 is not None:
+                        if ("\\" not in dependency_rel and not dependency_rel.startswith("/") and ":" not in dependency_rel
+                                and all(part not in ("", ".", "..") for part in dependency_rel.split("/"))):
+                            raise ManifestError(f"dependencies.{alias} is not installed at '{dependency_rel}'; run 'wysna install'")
+                    raise
             if not dependency_path.is_dir():
                 raise ManifestError(f"dependencies.{alias}.path must name a directory")
             dependencies[alias] = dependency_path

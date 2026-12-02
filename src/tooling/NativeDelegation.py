@@ -9,7 +9,8 @@ from common.Paths import get_repo_root
 from common.Platform import executable_name
 from tooling.ToolResult import diagnostic_record, tool_result, write_tool_result
 
-DELEGATED_COMMANDS = frozenset({"project", "packages", "mcp", "lsp", "schema"})
+DELEGATED_COMMANDS = frozenset({"project", "packages", "init", "install", "add", "remove", "mcp", "lsp", "schema"})
+_NATIVE_ONLY_PKG_COMMANDS = frozenset({"packages", "init", "install", "add", "remove"})
 _WASM_PROFILES = frozenset({"wasi-command", "browser-library"})
 
 
@@ -117,14 +118,14 @@ def maybe_delegate_native(args: list[str]) -> int | None:
     env_engine = os.environ.get("WYSNA_ENGINE")
     env_delegate = os.environ.get("WYSNA_DELEGATE_NATIVE")
 
-    if command != "packages":
+    if command not in _NATIVE_ONLY_PKG_COMMANDS:
         if engine_flag == "seed" or env_engine == "seed" or env_delegate == "0":
             return None
         if command == "project" and _project_uses_wasm_profile(cleaned[1:]):
             return None
 
     driver = _dev_sdk_driver()
-    force_native = command == "packages" or engine_flag == "compiler" or env_engine == "compiler" or env_delegate == "1"
+    force_native = (command in _NATIVE_ONLY_PKG_COMMANDS) or engine_flag == "compiler" or env_engine == "compiler" or env_delegate == "1"
     if not driver.is_file():
         if not force_native:
             return None
@@ -132,7 +133,7 @@ def maybe_delegate_native(args: list[str]) -> int | None:
             from tools.build_selfhost_dev import assemble_dev_sdk
             assemble_dev_sdk(["driver", "zig-shim", "project", "mcp"])
         if not driver.is_file():
-            if command == "packages":
+            if command in _NATIVE_ONLY_PKG_COMMANDS:
                 return _packages_missing_driver_error(cleaned)
             msg = f"Native dev SDK driver not found at {driver}; run 'python3 tools/build_selfhost_dev.py'"
             print(f"[W5001] {msg}", file=sys.stderr)

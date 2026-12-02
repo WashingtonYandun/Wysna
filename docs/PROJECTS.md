@@ -27,10 +27,10 @@ manifest_version = 1
 [package]
 name = "example-tool"
 version = "0.1.0"
-language = "1.1"
+language = "1.2"
 
 [toolchain]
-compiler = "1.1.0"
+compiler = "1.2.0"
 stdlib = "bundled"
 
 [sources]
@@ -89,17 +89,51 @@ WASI build provenance includes the target triple, artifact kind, compiler identi
 module imports/exports, configured capabilities, fuel, memory and stack limits, and
 preopens.
 
-## Arquitectura y paquetes
+## Architecture and Packages
 
-Un manifiesto puede declarar reglas opcionales sobre roles de clases. `project
-check` y los parches de proyecto las comprueban antes de devolver éxito.
-[Contratos de arquitectura](ARCHITECTURE_CONTRACTS.md).
+A manifest may declare optional constraints over class roles. `project check` and project patches validate those architecture rules before reporting success. See [Architecture Contracts](ARCHITECTURE_CONTRACTS.md).
 
-El SDK nativo incluye un gestor de paquetes local. `packages pack` produce un
-archivo USTAR reproducible. `packages fetch` comprueba el SHA-256 y prepara
-el contenido en `vendor/<sha256>` y en la caché. `packages add` registra el
-alias en `[dependencies.<alias>]`. Después de generar `wysna.lock`, la caché
-permite restaurar las dependencias fijadas sin red.
+### Modern npm-Style Workflow (`init`, `add`, `install`, `remove`, `packages list|search`)
+
+The Native SDK provides high-level package workflows compatible with npm-style ergonomics without running arbitrary install-time execution hooks:
+
+```sh
+# 1. Create an application or a reusable library
+wysna init my-app
+wysna init math-kit --lib
+
+# 2. Add dependencies from a local directory, .tar archive, HTTPS/file:// URL, or JSON registry
+wysna add ../math-kit
+wysna add ./math-kit-1.0.0.tar
+wysna add https://packages.example.com/math-kit-1.0.0.tar
+wysna add math-kit@1.0.0 --registry https://packages.example.com/index.json
+
+# 3. Restore declared dependencies (or verify lockfile/cache in CI with --frozen --offline)
+wysna install
+wysna install --frozen --offline
+
+# 4. Inspect installed dependencies, search a registry, or remove cleanly
+wysna packages list --output-format=json-v1
+wysna packages search math --registry https://packages.example.com/index.json
+wysna remove math-kit --prune
+```
+
+Inside `[dependencies.<alias>]` of `wysna.toml`, in addition to `path`, optional provenance fields `version`, `url`, `sha256`, and `registry` are supported:
+
+```toml
+[dependencies.math-kit]
+path = "vendor/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+version = "1.0.0"
+url = "https://packages.example.com/math-kit-1.0.0.tar"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+registry = "https://packages.example.com/index.json"
+```
+
+Registries serve static JSON indexes with `"schema_version": "wysna.registry-index/1"` (over HTTPS/HTTP, `file://`, or a local directory configurable via `--registry` or `WYSNA_REGISTRY`). Transitive `pkg/<alias>/<module>` imports resolve automatically when checking, building, or testing a project.
+
+### Low-Level Offline Workflow (`pack`, `fetch`, `restore`)
+
+`packages pack` emits a reproducible USTAR v1 archive. `packages fetch` verifies its SHA-256 digest and stages contents into `vendor/<sha256>` and the local cache. `packages add` registers the alias under `[dependencies.<alias>]`. After generating `wysna.lock`, the cache allows offline restoration of pinned dependencies.
 
 ```sh
 wysna packages pack --manifest dependency/wysna.toml -o dependency.tar --output-format=json-v1
@@ -110,10 +144,7 @@ wysna packages restore --manifest wysna.toml
 wysna project check --manifest wysna.toml --frozen
 ```
 
-Usa el valor `result.archive_sha256` del empaquetado en los dos comandos.
-`wysna packages remove <alias>` elimina la declaración del manifiesto y
-conserva el contenido descargado. El flujo usa rutas y archivos fijados por hash.
-La resolución por rangos y un registro de paquetes quedan fuera de esta versión.
+Pass the `result.archive_sha256` returned by packing into the subsequent commands. `wysna packages remove <alias>` deletes the entry from `wysna.toml` while preserving downloaded files unless `--prune` is supplied. The workflow supports local paths, SHA-256-verified USTAR archives, URLs, and static JSON registries.
 
 ## Browser library
 
@@ -241,7 +272,7 @@ orchestrates a child command and has a user test entry. `std/http` adds a
 synchronous HTTP/HTTPS client with verified TLS, explicit timeouts and body/header
 limits; it returns redirects without following them and never retries automatically.
 The native CLI profile reports network as an available host capability, but it is
-not a network sandbox. See [`examples/http_json_client.wysna`](../examples/http_json_client.wysna)
+not a network sandbox. See [`examples/basics/http_json_client.wysna`](../examples/basics/http_json_client.wysna)
 for a JSON endpoint call.
 
 `wysna api std/json --output-format=json-v1` returns public symbol signatures,
@@ -257,9 +288,9 @@ select a profile only when its engine matches the compiler they are invoking.
 separate read-only [effect report](EFFECTS.md); project target checks do not
 consume that report.
 
-## Pruebas para agentes de IA
+## Project Tests for AI Agents
 
-El flujo recomendado es listar, seleccionar y ejecutar un plan verificable:
+The recommended workflow is to list, select, and execute a hash-verified test plan:
 
 ```sh
 wysna project test --discover --list --frozen --output-format=json-v1
@@ -267,72 +298,22 @@ wysna project test --discover --case test:example --list --output-format=json-v1
 wysna project test --discover --case test:example --expect-plan-hash HASH --output-format=json-v1 --report-json tests.json --report-junit tests.xml
 ```
 
-El hash debe corresponder a la misma selección y al mismo estado del lock. Si se
-usa `--frozen` al listar, también debe usarse al ejecutar. `--list` no compila ni
-ejecuta las entradas. Devuelve `wysna.project-test-plan/1` en `result`, con IDs,
-rutas relativas, SHA-256 de cada entrada y su timeout. El hash cubre el manifiesto, el lock, la huella de la implementación del SDK,
-los casos seleccionados, los archivos `.wysna` y los manifiestos de las
-dependencias locales. El conjunto incluye los helpers de pruebas. `--list`
-identifica una revisión y el árbol puede seguir cambiando durante una ejecución. Un
-hash obsoleto devuelve `W5005` y código 2 antes de iniciar los casos. El
-reporte de ejecución incluye el mismo `workspace_revision` del plan.
+The plan hash must match the same selection and lockfile state. If `--frozen` is used during listing, pass it during execution as well. `--list` neither compiles nor runs test entries; it returns `wysna.project-test-plan/1` in `result` with test IDs, relative paths, per-entry SHA-256 hashes, and timeouts. The hash covers the manifest, lockfile, SDK implementation fingerprint, selected cases, `.wysna` sources, local dependency manifests, and test helpers. `--list` identifies a workspace revision while files may still change concurrently; a stale hash fails with `W5005` (exit code 2) before launching any case, and the test report echoes the same `workspace_revision`.
 
-Los casos declarados conservan el orden del manifiesto. `--discover` añade, en
-orden de ruta, archivos `tests/**/test_*.wysna` y `tests/**/*_test.wysna`; no añade
-una entrada ya declarada ni sigue symlinks. Sus IDs son `test:auto:RUTA`.
-`--case` exige un ID exacto; `--filter` conserva la selección por subcadena del
-nombre. Una selección admite hasta 4096 casos. Una suite vacía devuelve código 2.
+Declared cases preserve manifest order. `--discover` appends `tests/**/test_*.wysna` and `tests/**/*_test.wysna` files in path order, skipping already-declared entries and symlinks, assigning IDs `test:auto:PATH`. `--case` selects one exact ID while `--filter` matches by name substring. A selection supports up to 4096 cases, and an empty suite exits with code 2.
 
-Cada caso se ejecuta en un proceso separado como programa `native-cli`,
-independientemente del target de la aplicación. El timeout incluye comprobación,
-compilación y ejecución. Cada stream conserva como máximo 1 MiB; excederlo detiene
-el caso y registra `output_limited`. Los casos siguientes continúan tras un fallo
-normal. Una cancelación detiene la suite, devuelve 130 y registra cuántos casos se
-seleccionaron (`selected`) y ejecutaron (`executed`). Se limpia el árbol de
-procesos y el directorio temporal del caso antes de publicar el resultado.
+Each test case executes in its own isolated process as a `native-cli` binary regardless of the application's target profile. Timeouts include checking, compilation, and execution. Both stdout and stderr retain up to 1 MiB; exceeding the limit stops the case and marks `output_limited`. Subsequent cases continue after a normal failure, whereas cancellation stops the suite, returns exit code 130, and records how many cases were `selected` vs `executed`. The child process tree and temporary fixture directory are cleaned up before publishing reports.
 
-Con `--output-format=json-v1`, stdout contiene un único `wysna.tool-result/1`.
-`result` conserva el reporte `wysna.project-test-report/1`; cada caso incorpora
-`id`, `failure_kind`, `diagnostics`, stdout/stderr decodificados como UTF-8 con
-sustitución de bytes inválidos y los SHA-256 de sus bytes capturados. Los NUL se
-conservan en JSON. JUnit sustituye caracteres no válidos en XML. Un fallo de
-publicación devuelve `W5004`/3 y conserva el resultado ejecutado en stdout.
-Cada archivo de reporte se publica mediante un reemplazo individual; JSON y
-JUnit no forman una transacción conjunta. Los artefactos publicados incluyen su
-ruta y SHA-256. Los destinos no pueden sobrescribir manifiestos, locks ni fuentes.
+Under `--output-format=json-v1`, stdout emits a single `wysna.tool-result/1` envelope whose `result` holds `wysna.project-test-report/1`. Each case records `id`, `failure_kind`, `diagnostics`, UTF-8-decoded `stdout`/`stderr` (invalid bytes replaced), and captured-byte SHA-256 digests. NUL bytes remain preserved in JSON, while JUnit replaces disallowed XML control characters. Failure to write a report returns `W5004` (exit code 3) while keeping the executed result on stdout. Each report file is published atomically via individual replace (JSON and JUnit do not form a combined transaction); published artifacts include path and SHA-256, and report destinations cannot overwrite manifests, lockfiles, or sources.
 
-`std/test` mantiene `expect`, `expect_equal_int` y `expect_equal_text` y añade
-`expect_equal[T]`, `expect_not_equal[T]`, `expect_close`, `expect_some[T]`,
-`expect_none[T]` y `fixture_directory()`. Esta última devuelve `str ! FixtureError`
-y requiere el entorno del runner. Cada caso recibe un `WYSNA_TEST_TMPDIR` único,
-eliminado después del caso. No es un sandbox: el programa mantiene el acceso al
-host que tenga el proceso. Seed y el SDK nativo admiten este flujo; el SDK no
-requiere Python. `wysna skills project-tests --output-format=json-v1` expone las
-instrucciones al agente desde la herramienta instalada.
+`std/test` provides `expect`, `expect_equal_int`, and `expect_equal_text`, alongside `expect_equal[T]`, `expect_not_equal[T]`, `expect_close`, `expect_some[T]`, `expect_none[T]`, and `fixture_directory()`. `fixture_directory()` returns `str ! FixtureError` and requires the test runner environment, assigning each case a unique `WYSNA_TEST_TMPDIR` that is removed afterwards. This provides isolated scratch storage rather than an OS sandbox: executed tests retain process host permissions. Both Seed and the Native SDK (zero Python) support this workflow, and `wysna skills project-tests --output-format=json-v1` exposes the contract directly to agents.
 
-### Cambios coordinados con el mismo plan de pruebas
+### Coordinated Edits Sharing a Test Plan
 
-`wysna patch --manifest wysna.toml --edits changes.json --output-format=json-v1`
-previsualiza un lote en Seed y en el SDK nativo. Cada edición incluye un
-`path` relativo a un archivo `.wysna`. Usa `source`, `symbol` y
-`replacement`, o `hunks` para modificarlo. Usa `create: true` con
-`source` para crearlo y `delete: true` para borrarlo. Conserva las opciones
-`--discover` y `--frozen` del plan de pruebas.
+`wysna patch --manifest wysna.toml --edits changes.json --output-format=json-v1` previews a coordinated batch edit in both Seed and the Native SDK. Each edit specifies a relative `.wysna` `path` with `source`, `symbol` and `replacement`, or `hunks` to modify an existing file, `create: true` with `source` to create a new file, or `delete: true` to delete one, while preserving `--discover` and `--frozen` options.
 
-La previsualización comprueba los destinos, pruebas y archivos editados en memoria.
-Devuelve diffs y hashes, los IDs de las pruebas seleccionadas y la revisión esperada
-tras aplicar el cambio. Una prueba que carga un archivo editado aparece como
-`affected`. Las demás se incluyen de forma conservadora como `uncertain`.
+The preview validates targets, tests, and edited sources in memory, returning diffs, hashes, selected test IDs, and the expected post-edit workspace revision. Tests loading an edited file are marked `affected`, while others are conservatively flagged `uncertain`.
 
-Para aplicar el lote, usa los mismos argumentos con `--apply --expect-plan-hash HASH`.
-Ambos motores vuelven a comprobar la revisión, preparan las copias antes de
-publicar y revierten las operaciones publicadas si falla una posterior. Seed
-también serializa escritores cooperativos con locks por archivo. Si un cambio
-externo impide restaurar un archivo, el error identifica la copia conservada
-cuando existe. Los lectores externos pueden observar pasos intermedios. La
-reversión requiere que el proceso siga ejecutándose.
+To apply the batch, pass the same arguments with `--apply --expect-plan-hash HASH`. Both engines re-verify workspace state, stage temporary files before publishing, and roll back already-published writes if a later step fails. Seed also serializes cooperative writers with per-file locks. If an external modification prevents restoration, the error identifies any preserved backup path; external readers may see intermediate steps and rollback requires the process to stay alive.
 
-Después de aplicar, ejecuta `wysna project test --list --output-format=json-v1`
-con el mismo motor y la misma selección. `result.workspace_revision` debe coincidir con
-`workspace_revision_after` del parche. Ejecuta entonces las pruebas con el
-`--expect-plan-hash` de ese listado, conservando la selección y las opciones.
+After applying edits, run `wysna project test --list --output-format=json-v1` with the same engine and selection; `result.workspace_revision` must match `workspace_revision_after` from the patch, and execution then uses the new `--expect-plan-hash`.

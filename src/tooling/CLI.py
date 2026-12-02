@@ -100,11 +100,16 @@ def print_help(prog: Optional[str] = None) -> None:
     print(f"  {prog} lsp                                       # LSP over stdio")
     print(f"  {prog} graph <file.wysna> [--symbol NAME] [--rel implements|hierarchy|usages|callers|callees|impact] [--output-format=json-v1] # Compile-time semantic relationship graph")
     print(f"  {prog} inspect <file.wysna> [--symbol NAME] [--with-deps] [--output-format=json-v1] # Surgical symbol slice and dependency context")
-    print(f"  {prog} patch <file.wysna> --symbol NAME (--with CODE | --with-file PATH) [--expect-graph-hash HASH] [--apply] [--output-format=json-v1] # Checked semantic patch")
+    print(f"  {prog} patch <file.wysna> --symbol NAME (--with CODE | --with-file PATH | --old TEXT --new TEXT) [--expect-graph-hash HASH] [--apply] [--output-format=json-v1] # Checked semantic or surgical patch")
     print(f"  {prog} patch --manifest MANIFEST --edits FILE [--test] [--apply --expect-plan-hash HASH] [--output-format=json-v1] # Checked Seed workspace edits")
     print(f"  {prog} skills [topic] [--output-format=json-v1]  # Embedded version-matched agent coding guides")
     print(f"  {prog} explain <file.wysna|--code Wxxxx> [--function NAME] [--output-format=json-v1] # Effects report or diagnostic explanation")
     print(f"  {prog} project <new|lock|check|build|run|test> [options] # Reproducible local projects")
+    print(f"  {prog} init [NAME] [--lib] [--output-format=json-v1] # Initialize an app or reusable library package")
+    print(f"  {prog} install [SPEC] [--registry URL] [--frozen]    # Install manifest dependencies or add a package")
+    print(f"  {prog} add <spec> [--as ALIAS] [--registry URL]     # Add a local dir, .tar, URL, or registry package")
+    print(f"  {prog} remove <ALIAS> [--prune]                     # Remove a package dependency")
+    print(f"  {prog} packages <pack|fetch|add|remove|restore|install|list|search> [options] # Package registry, cache & archives")
     print(f"  {prog} fix [--apply] [--include-maybe] [--output-format=json-v1] <file.wysna> # Apply machine-applicable diagnostic fixes")
     print(f"  {prog} schema [--all] [--function NAME] [--emit-codecs|--emit-tool] [-o OUTPUT] [--output-format=json-v1] <file.wysna> # Emit JSON Schema and LLM tool definitions")
     print(f"  {prog} mcp [--root <dir>]                       # MCP stdio server: check, fix, fmt, api, explain, schema, capabilities")
@@ -161,7 +166,7 @@ def main(argv=None) -> None:
         print(f"Try '{prog} --help' for usage.", file=sys.stderr)
         raise SystemExit(2)
 
-    if args and args[0] in ("project", "packages", "mcp", "lsp", "schema"):
+    if args and args[0] in ("project", "packages", "init", "install", "add", "remove", "mcp", "lsp", "schema"):
         from tooling.NativeDelegation import maybe_delegate_native, strip_engine_flag
         delegated = maybe_delegate_native(args)
         if delegated is not None:
@@ -514,10 +519,18 @@ def main(argv=None) -> None:
                 build_bin_path = args[i]
             else:
                 build_bin_path = args[i]
-        elif arg.startswith("--deny=") or arg.startswith("--allow="):
+        elif (arg in ("--deny", "--allow")
+              or arg.startswith("--deny=") or arg.startswith("--allow=")):
             if capability_policy is not None:
                 usage_error("--allow and --deny may be specified only once")
-            mode, value = arg[2:].split("=", 1)
+            if "=" in arg:
+                mode, value = arg[2:].split("=", 1)
+            else:
+                mode = arg[2:]
+                i += 1
+                if i >= len(args):
+                    usage_error(f"--{mode} requires a comma-separated capability list")
+                value = args[i]
             from tooling.CapabilityPolicy import parse_capabilities
             try:
                 capability_policy = (mode, parse_capabilities(value))
@@ -636,12 +649,18 @@ def main(argv=None) -> None:
     elif capability_policy is not None:
         if link_libraries:
             usage_error("--link-lib cannot be combined with a capability policy")
-        if (subcmd not in (None, "run") or backend_explicit or engine_explicit
-                or backend != "c99" or engine != "seed"
-                or check_only or fmt_only or show_tokens or show_ast or show_mir
-                or emit_c_path is not None or build_bin_path is not None
-                or emit_llvm_path is not None):
-            usage_error("--allow and --deny are supported only by interpreted run")
+        is_check_policy = (subcmd == "check" and check_only and not fmt_only
+                           and not show_tokens and not show_ast and not show_mir
+                           and emit_c_path is None and build_bin_path is None
+                           and emit_llvm_path is None and not backend_explicit)
+        is_interp_run_policy = (subcmd in (None, "run") and not backend_explicit
+                                and not engine_explicit and backend == "c99"
+                                and engine == "seed" and not check_only and not fmt_only
+                                and not show_tokens and not show_ast and not show_mir
+                                and emit_c_path is None and build_bin_path is None
+                                and emit_llvm_path is None)
+        if not is_check_policy and not is_interp_run_policy:
+            usage_error("--allow and --deny are supported only by interpreted run and check")
 
     if subcmd == "emit-llvm" and backend != "llvm-experimental":
         usage_error("emit-llvm requires --backend=llvm-experimental")

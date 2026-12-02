@@ -446,3 +446,186 @@ def test_tested_patch_requires_at_least_one_case(tmp_path):
     assert result['test_verification']['status'] == 'empty'
     assert result['test_verification']['cases'] == []
     assert result['written'] is False and source.read_bytes() == original
+
+
+def test_single_symbol_surgical_old_new_patch_cli_and_mcp(toolchain, tmp_path):
+    target = tmp_path / 'discount.wysna'
+    initial = (
+        'pub fn tier_one(x: int) -> int {\n'
+        '    return (x * 85) / 100\n'
+        '}\n\n'
+        'pub fn tier_two(x: int) -> int {\n'
+        '    let y = (x * 85) / 100\n'
+        '    return y\n'
+        '}\n'
+    )
+    target.write_text(initial, encoding='utf-8')
+
+    graph_res = _run_cli(toolchain, 'graph', str(target), '--output-format=json-v1')
+    assert graph_res.returncode == 0, graph_res.stderr + graph_res.stdout
+    graph_hash = json.loads(graph_res.stdout)['result']['graph_hash']
+
+    # Dry-run verifies in memory without touching disk.
+    dry = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'tier_two', '--old', '(x * 85) / 100', '--new', '(x * 75) / 100',
+        '--expect-graph-hash', graph_hash, '--output-format=json-v1',
+    )
+    assert dry.returncode == 0, dry.stderr + dry.stdout
+    dry_res = json.loads(dry.stdout)['result']
+    assert dry_res['written'] is False
+    assert dry_res['graph_hash_before'] == graph_hash
+    assert dry_res['graph_hash_after'] != graph_hash
+    assert target.read_text(encoding='utf-8') == initial
+
+    # Apply modifies ONLY tier_two while leaving identical expression in tier_one intact.
+    applied = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'tier_two', '--old', '(x * 85) / 100', '--new', '(x * 75) / 100',
+        '--expect-graph-hash', graph_hash, '--apply', '--output-format=json-v1',
+    )
+    assert applied.returncode == 0, applied.stderr + applied.stdout
+    app_res = json.loads(applied.stdout)['result']
+    assert app_res['written'] is True
+    updated = target.read_text(encoding='utf-8')
+    assert 'pub fn tier_one(x: int) -> int {\n    return (x * 85) / 100\n}' in updated
+    assert 'let y = (x * 75) / 100' in updated
+
+    # Stale graph hash is rejected with W5005.
+    stale = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'tier_two', '--old', '75', '--new', '70',
+        '--expect-graph-hash', graph_hash, '--apply', '--output-format=json-v1',
+    )
+    assert stale.returncode != 0
+    assert json.loads(stale.stdout)['diagnostics'][0]['code'] == 'W5005'
+    assert target.read_text(encoding='utf-8') == updated
+
+    # Missing/non-unique match inside symbol fails with W5002 without mutating disk.
+    missing = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'tier_two', '--old', 'tier_one', '--new', 'tier_x',
+        '--apply', '--output-format=json-v1',
+    )
+    assert missing.returncode != 0
+    assert json.loads(missing.stdout)['diagnostics'][0]['code'] == 'W5002'
+
+    # Invalid resulting typecheck is rejected before disk mutation.
+    bad_type = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'tier_two', '--old', '(x * 75) / 100', '--new', '"bad"',
+        '--apply', '--output-format=json-v1',
+    )
+    assert bad_type.returncode != 0
+    assert target.read_text(encoding='utf-8') == updated
+
+    # MCP surgical patch including empty new_text deletion.
+    failed, mcp_ok = _call_mcp(toolchain, tmp_path, 'wysna_patch', {
+        'path': 'discount.wysna',
+        'symbol': 'tier_two',
+        'old_text': '    let y = (x * 75) / 100\n',
+        'new_text': '    let y = (x * 70) / 100\n',
+        'apply': True,
+    })
+    assert not failed and mcp_ok['status'] == 'ok', mcp_ok
+    assert 'let y = (x * 70) / 100' in target.read_text(encoding='utf-8')
+
+    failed_del, mcp_del = _call_mcp(toolchain, tmp_path, 'wysna_patch', {
+        'path': 'discount.wysna',
+        'symbol': 'tier_two',
+        'old_text': '    let unused = 0\n',
+        'new_text': '',
+        'apply': True,
+    })
+    # Target snippet does not exist -> clean diagnostic/error failure without crash.
+    assert failed_del or mcp_del['status'] != 'ok'
+
+
+def test_workspace_patch_supports_symbol_old_new_and_symbol_hunks(toolchain, tmp_path):
+    root = project(tmp_path)
+    keep = root / 'src/keep.wysna'
+    keep.write_text(
+        'pub fn bump_a(x: int) -> int { return x + 1 }\n'
+        'pub fn bump_b(x: int) -> int { return x + 1 }\n',
+        encoding='utf-8',
+    )
+    other = root / 'src/other.wysna'
+    other.write_text(
+        'pub fn calc(v: int) -> int {\n'
+        '    let step = v + 10\n'
+        '    return step * 2\n'
+        '}\n',
+        encoding='utf-8',
+    )
+    (root / 'src/main.wysna').write_text(
+        'import "keep.wysna" as keep\n'
+        'import "other.wysna" as other\n'
+        'print(keep.bump_b(other.calc(1)))\n',
+        encoding='utf-8',
+    )
+    edits = [
+        {'path': 'src/keep.wysna', 'symbol': 'bump_b', 'old_text': 'x + 1', 'new_text': 'x + 2'},
+        {'path': 'src/other.wysna', 'symbol': 'calc', 'hunks': [
+            {'old_text': 'v + 10', 'new_text': 'v + 20'},
+            {'old_text': 'step * 2', 'new_text': 'step * 3'},
+        ]},
+    ]
+    manifest = root / 'wysna.toml'
+    edits_file = root / 'edits_surgical.json'
+    edits_file.write_text(json.dumps(edits), encoding='utf-8')
+
+    preview_proc = _run_cli(
+        toolchain, 'patch', '--manifest', str(manifest), '--edits', str(edits_file), '--output-format=json-v1',
+    )
+    assert preview_proc.returncode == 0, preview_proc.stderr + preview_proc.stdout
+    plan_hash = json.loads(preview_proc.stdout)['result']['plan_hash']
+
+    applied_proc = _run_cli(
+        toolchain, 'patch', '--manifest', str(manifest), '--edits', str(edits_file),
+        '--expect-plan-hash', plan_hash, '--apply', '--output-format=json-v1',
+    )
+    assert applied_proc.returncode == 0, applied_proc.stderr + applied_proc.stdout
+    keep_after = keep.read_text(encoding='utf-8')
+    other_after = other.read_text(encoding='utf-8')
+    assert 'pub fn bump_a(x: int) -> int { return x + 1 }' in keep_after
+    assert 'pub fn bump_b(x: int) -> int { return x + 2 }' in keep_after
+    assert 'v + 20' in other_after and 'step * 3' in other_after
+
+    failed, mcp_prev = _call_mcp(toolchain, root, 'wysna_patch', {
+        'manifest': 'wysna.toml',
+        'edits': [{'path': 'src/keep.wysna', 'symbol': 'bump_a', 'old_text': 'x + 1', 'new_text': 'x + 5'}],
+    })
+    assert not failed and mcp_prev['status'] == 'ok', mcp_prev
+
+
+def test_surgical_patch_tolerates_lf_snippets_against_crlf_files(toolchain, tmp_path):
+    target = tmp_path / 'crlf.wysna'
+    initial = (
+        'pub fn calc(x: int) -> int {\r\n'
+        '    let y = x + 1\r\n'
+        '    return y\r\n'
+        '}\r\n'
+    )
+    target.write_bytes(initial.encode('utf-8'))
+
+    cli_res = _run_cli(
+        toolchain, 'patch', str(target),
+        '--symbol', 'calc',
+        '--old', '    let y = x + 1\n',
+        '--new', '    let y = x + 2\n',
+        '--apply', '--output-format=json-v1',
+    )
+    assert cli_res.returncode == 0, cli_res.stderr + cli_res.stdout
+    after_cli = target.read_bytes().decode('utf-8')
+    assert '    let y = x + 2\r\n' in after_cli
+
+    failed, mcp_res = _call_mcp(toolchain, tmp_path, 'wysna_patch', {
+        'path': 'crlf.wysna',
+        'symbol': 'calc',
+        'old_text': '    let y = x + 2\n',
+        'new_text': '    let y = x + 3\n',
+        'apply': True,
+    })
+    assert not failed and mcp_res['status'] == 'ok', mcp_res
+    after_mcp = target.read_bytes().decode('utf-8')
+    assert '    let y = x + 3\r\n' in after_mcp

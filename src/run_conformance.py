@@ -407,7 +407,7 @@ def _run_inprocess_core_steps(repo_root: str) -> tuple:
     print(f"Formatter idempotent:{fmt_passed}/{len(fmt_files)}")
 
     # 6. Typed HIR Lowering Tests
-    hir_files = sorted(glob.glob("tests/runtime/*.wysna") + glob.glob("examples/*.wysna"))
+    hir_files = sorted(glob.glob("tests/runtime/*.wysna") + glob.glob("examples/*.wysna") + glob.glob("examples/basics/*.wysna"))
     hir_passed = 0
     for path in hir_files:
         with open(path, "r", encoding="utf-8") as stream:
@@ -520,8 +520,17 @@ def _run_suite_in_repo(repo_root: str) -> None:
     selfhost_suite_ok = False
     examples_dir = "examples"
     support_files = PROFILES.get('support_files', {})
-    example_files = sorted(f for f in os.listdir(examples_dir)
-                           if f.endswith(".wysna") and "examples/" + f not in support_files)
+    example_files = []
+    for search_dir in (examples_dir, os.path.join(examples_dir, "basics")):
+        if not os.path.isdir(search_dir):
+            continue
+        for f in sorted(os.listdir(search_dir)):
+            if not f.endswith(".wysna"):
+                continue
+            rel_path = f"{search_dir}/{f}".replace("\\", "/")
+            if rel_path not in support_files:
+                example_files.append(rel_path)
+    example_files = sorted(example_files)
     examples_passed = 0
 
     use_sanitize = os.environ.get("WYSNA_SANITIZE") == "1" or "--sanitize" in sys.argv
@@ -640,12 +649,11 @@ def _run_suite_in_repo(repo_root: str) -> None:
                 _assert_native_outcome(f, run_res, expected, panic_expectation(expected))
                 selfhost_runtime_passed += 1
 
-            # 10. Verify Showcase Examples (examples/*.wysna) on Wysna Seed Interpreter, Wysna Seed C99, and Wysna Compiler Stage-2 Native
+            # 10. Verify Showcase Examples (examples/**/*.wysna) on Wysna Seed Interpreter, Wysna Seed C99, and Wysna Compiler Stage-2 Native
             example_specs = []
-            for f in example_files:
-                ex_path = os.path.join(examples_dir, f)
-                ex_stem = f[:-6]
-                exp_path = os.path.join(examples_dir, ex_stem + ".expected")
+            for ex_path in example_files:
+                ex_stem = os.path.basename(ex_path)[:-6]
+                exp_path = ex_path[:-6] + ".expected"
                 with open(ex_path, "r", encoding="utf-8") as sf:
                     ex_code = sf.read()
                 with open(exp_path, "r", encoding="utf-8") as ef:
@@ -655,16 +663,16 @@ def _run_suite_in_repo(repo_root: str) -> None:
                 TypeChecker(file=ex_path).check(ex_ast)
                 ex_buf = io.StringIO()
                 Interpreter(stdout=ex_buf, file=ex_path).interpret(ex_ast)
-                assert ex_buf.getvalue() == ex_expected, f"Interpreter mismatch on {f}"
-                example_specs.append((f, ex_path, ex_expected))
+                assert ex_buf.getvalue() == ex_expected, f"Interpreter mismatch on {ex_path}"
+                example_specs.append((ex_stem, ex_path, ex_expected))
 
             def _compile_example(spec):
-                f, ex_path, ex_expected = spec
-                ex_c_path = os.path.join(tmpdir, "ex_" + f[:-6] + ".c")
-                ex_bin_path = os.path.join(tmpdir, "ex_" + f[:-6])
+                ex_stem, ex_path, ex_expected = spec
+                ex_c_path = os.path.join(tmpdir, "ex_" + ex_stem + ".c")
+                ex_bin_path = os.path.join(tmpdir, "ex_" + ex_stem)
                 subprocess.run(stage2_command + [ex_path, ex_c_path], check=True, timeout=120, capture_output=True, cwd=repo_root)
                 subprocess.run(_build_c99_cmd(ex_c_path, ex_bin_path), check=True, timeout=120, capture_output=True)
-                return f, ex_bin_path, ex_expected
+                return ex_path, ex_bin_path, ex_expected
 
             if compile_workers > 1 and len(example_specs) > 1:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=compile_workers) as pool:
@@ -672,10 +680,10 @@ def _run_suite_in_repo(repo_root: str) -> None:
             else:
                 compiled_examples = [_compile_example(spec) for spec in example_specs]
 
-            for f, ex_bin_path, ex_expected in compiled_examples:
+            for ex_path, ex_bin_path, ex_expected in compiled_examples:
                 ex_res = subprocess.run([ex_bin_path], timeout=30, capture_output=True, text=True, cwd=repo_root)
                 assert ex_res.returncode == 0, ex_res.stderr
-                assert ex_res.stdout == ex_expected, f"Wysna Compiler native mismatch on {f}"
+                assert ex_res.stdout == ex_expected, f"Wysna Compiler native mismatch on {ex_path}"
                 examples_passed += 1
             selfhost_suite_ok = True
         except Exception as e:

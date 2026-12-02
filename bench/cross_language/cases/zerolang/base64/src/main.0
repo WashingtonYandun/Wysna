@@ -1,0 +1,41 @@
+use std.fmt
+use std.codec
+use std.mem
+
+pub fn main(world: World) -> Void raises {
+    var src: [16384]u8 = [0_u8; 16384]
+    var enc: [22000]u8 = [0_u8; 22000]
+    var dec: [16384]u8 = [0_u8; 16384]
+    var idx: usize = 0
+    while idx < 16384_usize {
+        src[idx] = (((idx * 73_usize + 19_usize) % 256_usize) as u8)
+        idx = idx + 1_usize
+    }
+    var total_enc: usize = 0_usize
+    var total_sum: i64 = 0
+    var r: i32 = 0
+    while r < 40 {
+        let e: Maybe<String> = std.codec.base64Encode(enc, src)
+        if !e.has { return }
+        let e_span: Span<u8> = e.value
+        total_enc = total_enc + std.mem.len(e_span)
+        let d: Maybe<Span<u8>> = std.codec.base64Decode(dec, e_span)
+        if !d.has { return }
+        var j: usize = 0
+        while j < 16384_usize {
+            total_sum = total_sum + (d.value[j] as i64)
+            j = j + 1_usize
+        }
+        r = r + 1
+    }
+    var b1: [32]u8 = [0_u8; 32]
+    var b2: [32]u8 = [0_u8; 32]
+    let s1: Maybe<Span<u8>> = std.fmt.i32(b1, total_enc as i32)
+    let s2: Maybe<Span<u8>> = std.fmt.i32(b2, total_sum as i32)
+    if s1.has && s2.has {
+        check world.out.write(s1.value)
+        check world.out.write(" ")
+        check world.out.write(s2.value)
+        check world.out.write("\n")
+    }
+}

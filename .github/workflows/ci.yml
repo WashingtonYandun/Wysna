@@ -137,7 +137,7 @@ jobs:
       - name: Verify native diagnostics and agent project tests
         run: >-
           python tools/run_ci_parallel.py --mode pytest
-          --group tests/unit/test_agent_project_tests.py,tests/unit/test_block1_dev_split_and_delegation.py,tests/unit/test_native_sandbox_and_lints.py,tests/unit/test_project_packages.py,tests/unit/test_ops_a01_workflow.py
+          --group tests/unit/test_agent_project_tests.py,tests/unit/test_block1_dev_split_and_delegation.py,tests/unit/test_native_sandbox_and_lints.py,tests/unit/test_project_packages.py,tests/unit/test_package_manager_v2.py,tests/unit/test_agent_skills_bundle.py,tests/unit/test_ops_a01_workflow.py
           --group tests/unit/test_agent_schema_linking.py,tests/unit/test_agent_tool_adapter.py,tests/unit/test_workspace_patch.py,tests/unit/test_agent_symbol_resolution.py,tests/unit/test_agent_protocol_schema.py,tests/unit/test_agent_bounded_context.py
           --group tests/unit/test_agent_multi_error_selfhost.py,tests/unit/test_agent_structured_diagnostics_wave2.py,tests/unit/test_mcp_project_tools.py,tests/unit/test_architecture_contracts.py
           tests/unit/test_selfhost_diagnostics.py
@@ -727,9 +727,9 @@ jobs:
         run: |
           python -m tests.unit.test_distribution_contract
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python main.py check --stats examples/01_hello_world.wysna
+          python main.py check --stats examples/basics/01_hello_world.wysna
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python main.py build --stats examples/01_hello_world.wysna -o hello.exe
+          python main.py build --stats examples/basics/01_hello_world.wysna -o hello.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./hello.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -987,7 +987,7 @@ jobs:
           cp tools/validate_launch_projects.py dist/native/validate_launch_projects.py
           cp tools/validate_native_wasi.py dist/native/validate_native_wasi.py
           cp selfhost/compiler.wysna dist/native/compiler.wysna
-          cp -R examples/wysofia-ops dist/native/wysofia-ops
+          cp -R examples/audit-ops dist/native/audit-ops
           cp -R examples/automation dist/native/automation
           cp -R examples/agent-worker dist/native/agent-worker
       - name: Build Windows Native SDK GUI installer
@@ -1010,7 +1010,7 @@ jobs:
             dist/native/validate_launch_projects.py
             dist/native/validate_native_wasi.py
             dist/native/compiler.wysna
-            dist/native/wysofia-ops/
+            dist/native/audit-ops/
             dist/native/automation/
             dist/native/agent-worker/
             dist/native/language_combinations/
@@ -1064,7 +1064,7 @@ jobs:
         shell: bash
         run: |
           archive="$(cat native-archive.txt)"
-          python native-artifact/validate_native_sdk.py --sdk installed/wysna-native --archive "$archive" --application native-artifact/wysofia-ops --language-fixtures native-artifact/language_combinations --strict-source --compiler-source native-artifact/compiler.wysna --report native-install-report.json
+          python native-artifact/validate_native_sdk.py --sdk installed/wysna-native --archive "$archive" --application native-artifact/audit-ops --language-fixtures native-artifact/language_combinations --strict-source --compiler-source native-artifact/compiler.wysna --report native-install-report.json
       - name: Qualify the three launch projects and offline package restore
         run: python native-artifact/validate_launch_projects.py --sdk installed/wysna-native --examples native-artifact --report launch-acceptance-report.json
       - name: Validate Windows Native SDK GUI installer silent install and uninstall
